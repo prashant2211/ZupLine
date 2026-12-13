@@ -36,20 +36,24 @@ router.post('/upload', rateLimitMiddleware, upload.single('file'), async (req, r
       },
     });
 
-    await Media.findOneAndUpdate(
-      { key: result.key },
-      {
-        $setOnInsert: { _id: result.id },
-        $set: {
-          key: result.key,
-          folder: result.folder,
-          contentType: result.contentType,
-          userId: req.user._id,
-          size: req.file.buffer.length,
+    try {
+      await Media.findOneAndUpdate(
+        { key: result.key },
+        {
+          $setOnInsert: { _id: result.id },
+          $set: {
+            key: result.key,
+            folder: result.folder,
+            contentType: result.contentType,
+            userId: req.user._id,
+            size: req.file.buffer.length,
+          },
         },
-      },
-      { upsert: true, new: true },
-    );
+        { upsert: true, new: true },
+      );
+    } catch (catalogErr) {
+      console.error('[media] mongo catalog failed:', catalogErr.message);
+    }
     console.log('[media] s3+mongo', type, req.file.buffer.length);
 
     return res.status(201).json({

@@ -62,12 +62,14 @@ export async function uploadEncryptedMedia({
       Body: Buffer.from(wrapped, 'base64'),
       ContentType: 'application/octet-stream',
       Metadata: {
-        'x-original-content-type': contentType || 'application/octet-stream',
+        'x-original-content-type': String(contentType || 'application/octet-stream').slice(0, 120),
         'x-user-id': String(userId),
         'x-e2e': alreadyEncrypted ? '1' : '0',
         'x-sha256': sha256(buffer),
         ...Object.fromEntries(
-          Object.entries(metadata).map(([k, v]) => [k, String(v)]),
+          Object.entries(metadata)
+            .filter(([, v]) => v != null && String(v).trim() !== '')
+            .map(([k, v]) => [String(k).replace(/[^a-zA-Z0-9-]/g, '-').toLowerCase(), String(v).slice(0, 200)]),
         ),
       },
       ServerSideEncryption: 'AES256',
