@@ -373,15 +373,32 @@ router.delete('/:chatId', rateLimitMiddleware, async (req, res) => {
   return res.json({ ok: true });
 });
 
-/** Clear messages but keep the chat in the list. */
+/** Clear messages but keep the chat in the list. `{ forEveryone: true }` clears every member. */
 router.post('/:chatId/clear', rateLimitMiddleware, async (req, res) => {
   const chat = await memberChat(req, res);
   if (!chat) return;
-  myPart(chat, req.user._id).clearedAt = new Date();
-  await chat.save();
-  await purgeOrphansInChat(chat);
-  emitToUsers([req.user._id], { t: 'chat.updated', chatId: chat._id });
-  return res.json({ ok: true });
+  const everyone = req.body?.forEveryone === true;
+  const at = new Date();
+  if (everyone) {
+    for (const p of chat.participants) p.clearedAt = at;
+    chat.lastMessagePreviewCipher = '';
+    chat.lastMessageType = 'deleted';
+    chat.lastMessageId = undefined;
+    await chat.save();
+    await purgeOrphansInChat(chat);
+    emitToUsers(participantIds(chat), {
+      t: 'chat.cleared',
+      chatId: chat._id,
+      by: req.user._id,
+      everyone: true,
+    });
+  } else {
+    myPart(chat, req.user._id).clearedAt = at;
+    await chat.save();
+    await purgeOrphansInChat(chat);
+    emitToUsers([req.user._id], { t: 'chat.updated', chatId: chat._id });
+  }
+  return res.json({ ok: true, everyone });
 });
 
 router.post('/:chatId/read', rateLimitMiddleware, async (req, res) => {
