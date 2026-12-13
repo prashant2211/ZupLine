@@ -10,6 +10,7 @@ import { keyedPartition, ConsistentHashRing, powerOfTwoChoices } from '../servic
 import { LamportClock } from '../services/clocks/vectorClock.js';
 import { emitToUsers } from '../services/realtime.js';
 import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
+import { purgeOrphansInChat } from '../services/media/purge.js';
 
 const router = Router();
 const ring = new ConsistentHashRing(['shard-a', 'shard-b', 'shard-c', 'shard-d']);
@@ -368,6 +369,7 @@ router.delete('/:chatId', rateLimitMiddleware, async (req, res) => {
   p.archived = false;
   p.markedUnread = false;
   await chat.save();
+  await purgeOrphansInChat(chat);
   return res.json({ ok: true });
 });
 
@@ -377,6 +379,8 @@ router.post('/:chatId/clear', rateLimitMiddleware, async (req, res) => {
   if (!chat) return;
   myPart(chat, req.user._id).clearedAt = new Date();
   await chat.save();
+  await purgeOrphansInChat(chat);
+  emitToUsers([req.user._id], { t: 'chat.updated', chatId: chat._id });
   return res.json({ ok: true });
 });
 

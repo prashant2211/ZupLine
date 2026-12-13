@@ -69,7 +69,13 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   }
 
   function broadcastToUsers(userIds, event) {
-    commitLog.append({ type: 'fanout', userIds, event, at: Date.now() });
+    const logged = JSON.parse(JSON.stringify(event || {}));
+    const payload = logged.payload;
+    if (payload && typeof payload === 'object') {
+      if (payload.ciphertext) payload.ciphertext = '';
+      if (payload.lastMessagePreviewCipher) payload.lastMessagePreviewCipher = '';
+    }
+    commitLog.append({ type: 'fanout', userIds, event: logged, at: Date.now() });
     const batch = aimd.window;
     let i = 0;
     for (const uid of userIds) {

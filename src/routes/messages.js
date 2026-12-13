@@ -13,6 +13,7 @@ import { TransactionalOutbox } from '../services/outbox/transactionalOutbox.js';
 import { emitToUsers } from '../services/realtime.js';
 import { deleteMedia } from '../services/media/s3.js';
 import { Media } from '../models/Media.js';
+import { wipeMessageDoc, stripChatPreview, stillNeeded } from '../services/media/purge.js';
 
 const router = Router();
 const dedup = new DeduplicationWindow({ windowMs: env.dedupWindowMs });
@@ -20,7 +21,6 @@ export const messageOutbox = new TransactionalOutbox({ OutboxModel: Outbox });
 
 /** Previews larger than this are dropped rather than truncated (truncated ciphertext can't decrypt). */
 const MAX_PREVIEW_CIPHER = 4096;
-const DELETED_PLACEHOLDER = '-';
 
 router.use(requireAuth);
 
@@ -248,6 +248,9 @@ router.post('/:chatId/:messageId/view-once', rateLimitMiddleware, async (req, re
     try {
       await deleteMedia(key);
     } catch (_) {}
+    try {
+      await Media.deleteOne({ key });
+    } catch (_) {}
   }
   emitUpdated(chat, msg);
   return res.json({ ok: true });
@@ -276,27 +279,51 @@ router.post('/:chatId/:messageId/star', rateLimitMiddleware, async (req, res) =>
   return res.json({ ok: true, starred });
 });
 
-/** scope=me hides it for me; scope=everyone (sender only) wipes content for all. */
+/** Which of these ids are gone from the server (purged). */
+router.post('/:chatId/missing', rateLimitMiddleware, async (req, res) => {
+  const chat = await assertChatMember(req.params.chatId, req.user._id);
+  if (!chat) return res.status(403).json({ error: 'Forbidden' });
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(String).filter(Boolean).slice(0, 500);
+  if (!ids.length) return res.json({ missing: [] });
+  const found = await Message.find({ _id: { $in: ids }, chatId: chat._id }).select('_id').lean();
+  const have = new Set(found.map((m) => String(m._id)));
+  return res.json({ missing: ids.filter((id) => !have.has(id)) });
+});
+
+/** scope=me hides it for me; scope=everyone (sender only) wipes ciphertext, S3, and the row. */
 router.post('/:chatId/:messageId/delete', rateLimitMiddleware, async (req, res) => {
   const { chat, msg } = await loadMessage(req, res);
   if (!msg) return;
   const me = req.user._id;
   if (req.body?.scope === 'everyone') {
     if (msg.senderId !== me) return res.status(403).json({ error: 'You can only delete your own messages for everyone' });
-    msg.deletedForEveryone = true;
-    msg.ciphertext = DELETED_PLACEHOLDER;
-    msg.mediaKey = undefined;
-    msg.mediaMeta = undefined;
-    msg.reactions = [];
-    await msg.save();
-    if (chat.lastMessageId === msg._id) {
-      chat.lastMessagePreviewCipher = '';
-      await chat.save();
-    }
-    emitUpdated(chat, msg);
-  } else {
-    if (!msg.deletedFor.includes(me)) msg.deletedFor.push(me);
-    await msg.save();
+    const payload = {
+      id: msg._id,
+      chatId: msg.chatId,
+      senderId: msg.senderId,
+      reactions: [],
+      deletedForEveryone: true,
+      mediaKey: null,
+    };
+    await stripChatPreview(chat, msg._id);
+    await wipeMessageDoc(msg);
+    emitToUsers(participantIds(chat), { t: 'message.updated', payload });
+    return res.json({ ok: true });
+  }
+  if (!msg.deletedFor.includes(me)) msg.deletedFor.push(me);
+  await msg.save();
+  if (!stillNeeded(chat, msg)) {
+    const payload = {
+      id: msg._id,
+      chatId: msg.chatId,
+      senderId: msg.senderId,
+      reactions: [],
+      deletedForEveryone: true,
+      mediaKey: null,
+    };
+    await stripChatPreview(chat, msg._id);
+    await wipeMessageDoc(msg);
+    emitToUsers(participantIds(chat), { t: 'message.updated', payload });
   }
   return res.json({ ok: true });
 });
