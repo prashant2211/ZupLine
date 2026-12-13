@@ -49,7 +49,7 @@ router.get('/', rateLimitMiddleware, async (req, res) => {
   const userMap = new Map(users.map((u) => [u._id, u]));
 
   const rings = [...byUser.entries()].map(([uid, items]) => ({
-    user: publicUser(userMap.get(uid)),
+    user: publicUser(userMap.get(uid), req.user),
     items,
     isMine: uid === me,
     allViewed: items.every((i) => i.viewed),
@@ -110,7 +110,7 @@ router.get('/:id/viewers', rateLimitMiddleware, async (req, res) => {
     viewers: s.viewers
       .slice()
       .reverse()
-      .map((v) => ({ user: publicUser(map.get(v.userId)), viewedAt: v.viewedAt }))
+      .map((v) => ({ user: publicUser(map.get(v.userId), req.user), viewedAt: v.viewedAt }))
       .filter((v) => v.user),
   });
 });

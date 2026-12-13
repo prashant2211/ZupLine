@@ -33,6 +33,9 @@ const userSchema = new mongoose.Schema(
     oneTimePreKeys: [String],
     devices: [deviceSchema],
     statusPrivacy: { type: String, enum: ['contacts', 'contacts_except', 'only_share'], default: 'contacts' },
+    lastSeenPrivacy: { type: String, enum: ['everyone', 'contacts', 'nobody'], default: 'everyone' },
+    onlinePrivacy: { type: String, enum: ['same', 'nobody'], default: 'same' },
+    contactIds: { type: [String], default: [] },
     lastSeenAt: Date,
     isOnline: { type: Boolean, default: false },
     tenantPartition: { type: Number, index: true }, // keyed partition for isolation

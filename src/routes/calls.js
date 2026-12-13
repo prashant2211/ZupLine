@@ -32,7 +32,7 @@ router.get('/', rateLimitMiddleware, async (req, res) => {
         endedAt: c.endedAt,
         durationSec:
           c.answeredAt && c.endedAt ? Math.max(0, Math.round((c.endedAt - c.answeredAt) / 1000)) : 0,
-        peer: publicUser(map.get(peerId)) || { id: peerId },
+        peer: publicUser(map.get(peerId), req.user) || { id: peerId },
       };
     }),
   });

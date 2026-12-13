@@ -33,6 +33,8 @@ const messageSchema = new mongoose.Schema(
       enum: ['sent', 'delivered', 'read'],
       default: 'sent',
     },
+    deliveredAt: Date,
+    readAt: Date,
     receipts: [
       {
         userId: String,

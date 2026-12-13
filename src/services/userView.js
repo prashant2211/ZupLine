@@ -1,8 +1,11 @@
-export const PUBLIC_USER_FIELDS =
-  '_id phone countryCode displayName about avatarKey identityPublicKey isOnline lastSeenAt';
+import { presenceForViewer } from './presencePrivacy.js';
 
-export function publicUser(u) {
+export const PUBLIC_USER_FIELDS =
+  '_id phone countryCode displayName about avatarKey identityPublicKey lastSeenAt lastSeenPrivacy onlinePrivacy contactIds';
+
+export function publicUser(u, viewer) {
   if (!u) return null;
+  const presence = presenceForViewer(u, viewer);
   return {
     id: u._id,
     phone: u.phone,
@@ -11,7 +14,7 @@ export function publicUser(u) {
     about: u.about || '',
     avatarKey: u.avatarKey || null,
     identityPublicKey: u.identityPublicKey || '',
-    isOnline: Boolean(u.isOnline),
-    lastSeenAt: u.lastSeenAt || null,
+    isOnline: presence.isOnline,
+    lastSeenAt: presence.lastSeenAt,
   };
 }

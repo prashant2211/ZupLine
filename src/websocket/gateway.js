@@ -5,6 +5,7 @@ import { User } from '../models/User.js';
 import { Chat } from '../models/Chat.js';
 import { Call } from '../models/Call.js';
 import { setRealtimeSink } from '../services/realtime.js';
+import { presenceEventForViewer } from '../services/presencePrivacy.js';
 import { WsBackpressure } from '../services/ws/backpressure.js';
 import { AimdController } from '../services/rateLimit/tokenBucket.js';
 import { compressAuto, computeDelta } from '../services/storage/compression.js';
@@ -79,7 +80,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     const batch = aimd.window;
     let i = 0;
     for (const uid of userIds) {
-      const set = socketsByUser.get(uid);
+      const set = socketsByUser.get(String(uid));
       if (!set) continue;
       for (const ws of set) {
         // time-slicing: yield every N sends
@@ -101,15 +102,47 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     const chats = await Chat.find({ type: 'direct', 'participants.userId': userId })
       .select('participants.userId')
       .lean();
-    return chats.flatMap((c) => c.participants.map((p) => p.userId)).filter((id) => id !== userId);
+    const uid = String(userId);
+    return chats.flatMap((c) => c.participants.map((p) => String(p.userId))).filter((id) => id !== uid);
   }
 
   async function announcePresence(userId, online, lastSeenAt) {
     try {
-      const audience = await presenceAudience(userId);
-      broadcastToUsers(audience, { t: 'presence', userId, online, lastSeenAt });
+      const uid = String(userId);
+      const me = await User.findById(uid).select('lastSeenAt lastSeenPrivacy onlinePrivacy contactIds').lean();
+      const audience = await presenceAudience(uid);
+      if (!audience.length) return;
+      const viewers = await User.find({ _id: { $in: audience } })
+        .select('lastSeenPrivacy onlinePrivacy contactIds')
+        .lean();
+      for (const v of viewers) {
+        const payload = presenceEventForViewer(me, v, online, lastSeenAt);
+        broadcastToUsers([String(v._id)], { t: 'presence', userId: uid, ...payload });
+      }
     } catch (err) {
       console.error('[ws] presence failed', err.message);
+    }
+  }
+
+  async function sendPresenceSnapshot(ws) {
+    const uid = String(ws.userId);
+    const chats = await Chat.find({ type: 'direct', 'participants.userId': uid })
+      .select('participants.userId')
+      .lean();
+    const peerIds = [
+      ...new Set(
+        chats.flatMap((c) => c.participants.map((p) => String(p.userId))).filter((id) => id !== uid),
+      ),
+    ];
+    if (!peerIds.length) return;
+    const [me, peers] = await Promise.all([
+      User.findById(uid).select('lastSeenAt lastSeenPrivacy onlinePrivacy contactIds').lean(),
+      User.find({ _id: { $in: peerIds } }).select('lastSeenAt lastSeenPrivacy onlinePrivacy contactIds').lean(),
+    ]);
+    for (const peer of peers) {
+      const live = socketsByUser.has(String(peer._id));
+      const payload = presenceEventForViewer(peer, me, live, peer.lastSeenAt);
+      sendRaw(ws, { t: 'presence', userId: String(peer._id), ...payload });
     }
   }
 
@@ -117,7 +150,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   const activeCall = new Map();
 
   function sendToUser(userId, event) {
-    const set = socketsByUser.get(userId);
+    const set = socketsByUser.get(String(userId));
     if (!set) return false;
     for (const s of set) sendRaw(s, event);
     return true;
@@ -200,28 +233,31 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         return;
       }
 
-      ws.userId = user._id;
+      const uid = String(user._id);
+      ws.userId = uid;
       ws._supportsZstd = url.searchParams.get('zstd') === '1';
       ws._queue = [];
+      ws._lastPacket = Date.now();
       backpressure.track(ws);
 
-      const firstSocket = !socketsByUser.has(user._id);
-      if (firstSocket) socketsByUser.set(user._id, new Set());
-      socketsByUser.get(user._id).add(ws);
+      const firstSocket = !socketsByUser.has(uid);
+      if (firstSocket) socketsByUser.set(uid, new Set());
+      socketsByUser.get(uid).add(ws);
 
       user.isOnline = true;
-      user.lastSeenAt = new Date();
       await user.save();
-      if (firstSocket) announcePresence(user._id, true, user.lastSeenAt);
+      if (firstSocket) announcePresence(uid, true, user.lastSeenAt);
 
-      const prev = lastState.get(user._id);
+      const prev = lastState.get(uid);
       const next = { online: true, lastSeenAt: user.lastSeenAt };
       const delta = computeDelta(prev, next);
-      lastState.set(user._id, next);
+      lastState.set(uid, next);
 
-      sendRaw(ws, { t: 'hello', userId: user._id, aimdWindow: aimd.window, delta });
+      sendRaw(ws, { t: 'hello', userId: uid, aimdWindow: aimd.window, delta });
+      sendPresenceSnapshot(ws).catch((err) => console.error('[ws] presence snapshot failed', err.message));
 
       ws.on('message', async (raw) => {
+        ws._lastPacket = Date.now();
         let msg;
         try {
           msg = JSON.parse(String(raw));
@@ -258,11 +294,11 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
       ws.on('close', async () => {
         backpressure.untrack(ws);
-        const set = socketsByUser.get(ws.userId);
+        const set = socketsByUser.get(String(ws.userId));
         if (set) {
           set.delete(ws);
           if (!set.size) {
-            socketsByUser.delete(ws.userId);
+            socketsByUser.delete(String(ws.userId));
             const lastSeenAt = new Date();
             await User.updateOne({ _id: ws.userId }, { $set: { isOnline: false, lastSeenAt } });
             announcePresence(ws.userId, false, lastSeenAt);
@@ -293,6 +329,25 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   };
 
   if (onPublishReady) onPublishReady(publish);
+
+  setInterval(() => {
+    const cutoff = Date.now() - 45_000;
+    for (const set of socketsByUser.values()) {
+      for (const s of set) {
+        if ((s._lastPacket || 0) < cutoff) {
+          try {
+            s.terminate();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+  }, 15_000).unref?.();
+
+  User.updateMany({ isOnline: true }, { $set: { isOnline: false } }).catch((err) => {
+    console.error('[ws] could not reset stale online flags', err.message);
+  });
 
   return { wss, broadcastToUsers, publish, commitLog };
 }

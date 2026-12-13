@@ -11,6 +11,7 @@ import { LamportClock } from '../services/clocks/vectorClock.js';
 import { emitToUsers } from '../services/realtime.js';
 import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
 import { purgeOrphansInChat } from '../services/media/purge.js';
+import { applyChatReceipts } from '../services/receipts.js';
 
 const router = Router();
 const ring = new ConsistentHashRing(['shard-a', 'shard-b', 'shard-c', 'shard-d']);
@@ -44,7 +45,7 @@ async function loadUsers(ids) {
   return new Map(users.map((u) => [u._id, u]));
 }
 
-function serializeChat(c, me, { users, unread = 0, lastStatus = null }) {
+function serializeChat(c, me, { users, unread = 0, lastStatus = null, viewer = null }) {
   const p = myPart(c, me) || {};
   const out = {
     id: c._id,
@@ -82,12 +83,12 @@ function serializeChat(c, me, { users, unread = 0, lastStatus = null }) {
   };
   if (c.type === 'direct') {
     const peerId = participantIds(c).find((id) => id !== me);
-    out.peer = publicUser(users.get(peerId));
+    out.peer = publicUser(users.get(peerId), viewer);
   } else {
     out.members = c.participants
       .map((x) => {
         const u = users.get(x.userId);
-        return u ? { ...publicUser(u), role: x.role } : null;
+        return u ? { ...publicUser(u, viewer), role: x.role } : null;
       })
       .filter(Boolean);
   }
@@ -141,13 +142,11 @@ router.get('/', rateLimitMiddleware, async (req, res) => {
     : [];
   if (pendingChats.length) {
     const at = new Date();
-    await Message.updateMany(
-      { chatId: { $in: pendingChats }, senderId: { $ne: me }, status: 'sent' },
-      { $set: { status: 'delivered' } },
-    );
     for (const cid of pendingChats) {
       const c = visible.find((x) => x._id === cid);
-      if (c) emitToUsers(participantIds(c), { t: 'chat.receipts', chatId: cid, status: 'delivered', by: me, at });
+      if (!c) continue;
+      const n = await applyChatReceipts(Message, c, me, { read: false });
+      if (n) emitToUsers(participantIds(c), { t: 'chat.receipts', chatId: cid, status: 'delivered', by: me, at });
     }
   }
 
@@ -186,6 +185,7 @@ router.get('/', rateLimitMiddleware, async (req, res) => {
       const last = lastById.get(c.lastMessageId);
       const s = serializeChat(c, me, {
         users,
+        viewer: req.user,
         unread: unreadByChat.get(c._id) || 0,
         lastStatus: last?.status || null,
       });
@@ -243,9 +243,11 @@ router.post('/direct', rateLimitMiddleware, async (req, res) => {
         lamport: clock.tick().time,
       });
     }
+    await User.updateOne({ _id: me }, { $addToSet: { contactIds: peer._id } });
+    await User.updateOne({ _id: peer._id }, { $addToSet: { contactIds: me } });
     const users = await loadUsers(participantIds(chat));
     return res.status(existing ? 200 : 201).json({
-      chat: serializeChat(chat.toObject(), me, { users }),
+      chat: serializeChat(chat.toObject(), me, { users, viewer: req.user }),
       existing,
     });
   } catch (err) {
@@ -287,7 +289,7 @@ router.post('/group', rateLimitMiddleware, async (req, res) => {
     emitToUsers(uniqueMembers, { t: 'message.created', payload: sys });
     await announce(chat);
     const users = await loadUsers(uniqueMembers);
-    return res.status(201).json({ chat: serializeChat(chat.toObject(), me, { users }) });
+    return res.status(201).json({ chat: serializeChat(chat.toObject(), me, { users, viewer: req.user }) });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -334,7 +336,7 @@ router.get('/:chatId', rateLimitMiddleware, async (req, res) => {
   const chat = await memberChat(req, res);
   if (!chat) return;
   const users = await loadUsers(participantIds(chat));
-  return res.json({ chat: serializeChat(chat.toObject(), req.user._id, { users }) });
+  return res.json({ chat: serializeChat(chat.toObject(), req.user._id, { users, viewer: req.user }) });
 });
 
 /** Per-member preferences: pin, mute, archive, mark unread. */
@@ -410,11 +412,8 @@ router.post('/:chatId/read', rateLimitMiddleware, async (req, res) => {
     p.markedUnread = false;
     await chat.save();
   }
-  const result = await Message.updateMany(
-    { chatId: chat._id, senderId: { $ne: me }, status: { $ne: 'read' } },
-    { $set: { status: 'read' } },
-  );
-  if (result.modifiedCount) {
+  const updated = await applyChatReceipts(Message, chat, me, { read: true });
+  if (updated) {
     emitToUsers(participantIds(chat), {
       t: 'chat.receipts',
       chatId: chat._id,
@@ -423,18 +422,15 @@ router.post('/:chatId/read', rateLimitMiddleware, async (req, res) => {
       at: new Date(),
     });
   }
-  return res.json({ ok: true, updated: result.modifiedCount });
+  return res.json({ ok: true, updated });
 });
 
 router.post('/:chatId/delivered', rateLimitMiddleware, async (req, res) => {
   const chat = await memberChat(req, res);
   if (!chat) return;
   const me = req.user._id;
-  const result = await Message.updateMany(
-    { chatId: chat._id, senderId: { $ne: me }, status: 'sent' },
-    { $set: { status: 'delivered' } },
-  );
-  if (result.modifiedCount) {
+  const updated = await applyChatReceipts(Message, chat, me, { read: false });
+  if (updated) {
     emitToUsers(participantIds(chat), {
       t: 'chat.receipts',
       chatId: chat._id,
@@ -443,7 +439,7 @@ router.post('/:chatId/delivered', rateLimitMiddleware, async (req, res) => {
       at: new Date(),
     });
   }
-  return res.json({ ok: true });
+  return res.json({ ok: true, updated });
 });
 
 /** Group: rename / change icon (admins). */

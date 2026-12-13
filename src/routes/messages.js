@@ -14,6 +14,7 @@ import { emitToUsers } from '../services/realtime.js';
 import { deleteMedia } from '../services/media/s3.js';
 import { Media } from '../models/Media.js';
 import { wipeMessageDoc, stripChatPreview, stillNeeded } from '../services/media/purge.js';
+import { mergeReceipt, rollupReceipts } from '../services/receipts.js';
 
 const router = Router();
 const dedup = new DeduplicationWindow({ windowMs: env.dedupWindowMs });
@@ -48,6 +49,13 @@ function serializeMessage(m, me) {
     replyToId: m.replyToId,
     status: m.status,
     createdAt: m.createdAt,
+    deliveredAt: m.deliveredAt || null,
+    readAt: m.readAt || null,
+    receipts: (m.receipts || []).map((r) => ({
+      userId: r.userId,
+      deliveredAt: r.deliveredAt || null,
+      readAt: r.readAt || null,
+    })),
     clientMsgId: m.clientMsgId,
     forwarded: Boolean(m.forwarded),
     deletedForEveryone: deleted,
@@ -332,33 +340,17 @@ router.post('/:chatId/:messageId/receipt', rateLimitMiddleware, async (req, res)
   const { type } = req.body || {}; // delivered | read
   const chat = await assertChatMember(req.params.chatId, req.user._id);
   if (!chat) return res.status(403).json({ error: 'Forbidden' });
-
-  const update =
-    type === 'read'
-      ? { $set: { status: 'read', 'receipts.$[r].readAt': new Date() } }
-      : { $set: { status: 'delivered', 'receipts.$[r].deliveredAt': new Date() } };
-
-  await Message.updateOne(
-    { _id: req.params.messageId, chatId: chat._id },
-    {
-      ...update,
-      $addToSet: {
-        receipts: { userId: req.user._id, deliveredAt: new Date(), readAt: type === 'read' ? new Date() : null },
-      },
-    },
-  );
-
-  await messageOutbox.enqueue(null, {
-    aggregateType: 'message',
-    aggregateId: req.params.messageId,
-    type: 'message.receipt',
-    payload: {
-      chatId: chat._id,
-      messageId: req.params.messageId,
-      userId: req.user._id,
-      type,
-      participantIds: participantIds(chat),
-    },
+  const msg = await Message.findOne({ _id: req.params.messageId, chatId: chat._id });
+  if (!msg) return res.status(404).json({ error: 'Message not found' });
+  const receipts = mergeReceipt(msg.receipts, req.user._id, { delivered: true, read: type === 'read' });
+  const roll = rollupReceipts(chat, msg, receipts);
+  await Message.updateOne({ _id: msg._id }, { $set: roll });
+  emitToUsers(participantIds(chat), {
+    t: 'chat.receipts',
+    chatId: chat._id,
+    status: roll.status || (type === 'read' ? 'read' : 'delivered'),
+    by: req.user._id,
+    at: new Date(),
   });
 
   return res.json({ ok: true });

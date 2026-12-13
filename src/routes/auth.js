@@ -79,6 +79,8 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
       hasPin: Boolean(user.pinHash),
       identityPublicKey: user.identityPublicKey,
       partition: user.tenantPartition,
+      lastSeenPrivacy: user.lastSeenPrivacy || 'everyone',
+      onlinePrivacy: user.onlinePrivacy || 'same',
     },
     isNew: !user.displayName,
   };
@@ -222,6 +224,8 @@ router.get('/me', requireAuth, async (req, res) => {
     hasPin: Boolean(u.pinHash),
     identityPublicKey: u.identityPublicKey,
     partition: u.tenantPartition,
+    lastSeenPrivacy: u.lastSeenPrivacy || 'everyone',
+    onlinePrivacy: u.onlinePrivacy || 'same',
   });
 });
 
@@ -271,6 +275,22 @@ async function deleteReplacedAvatar(userId, previousKey) {
   }
   if (keep) console.log('[profile] kept s3 object', keep);
 }
+
+router.patch('/privacy', requireAuth, rateLimitMiddleware, async (req, res) => {
+  const lastSeenPrivacy = String(req.body?.lastSeenPrivacy || '');
+  const onlinePrivacy = String(req.body?.onlinePrivacy || '');
+  const update = {};
+  if (['everyone', 'contacts', 'nobody'].includes(lastSeenPrivacy)) update.lastSeenPrivacy = lastSeenPrivacy;
+  if (['same', 'nobody'].includes(onlinePrivacy)) update.onlinePrivacy = onlinePrivacy;
+  if (update.lastSeenPrivacy === 'nobody') update.onlinePrivacy = 'nobody';
+  if (Object.keys(update).length) await User.updateOne({ _id: req.user._id }, { $set: update });
+  const u = await User.findById(req.user._id).lean();
+  return res.json({
+    ok: true,
+    lastSeenPrivacy: u.lastSeenPrivacy || 'everyone',
+    onlinePrivacy: u.onlinePrivacy || 'same',
+  });
+});
 
 router.patch('/profile', requireAuth, rateLimitMiddleware, async (req, res) => {
   const { displayName, about, avatarKey } = req.body || {};

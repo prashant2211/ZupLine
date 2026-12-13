@@ -17,7 +17,7 @@ router.get('/search', rateLimitMiddleware, async (req, res) => {
     .select(PUBLIC_USER_FIELDS)
     .limit(20)
     .lean();
-  return res.json({ users: users.map(publicUser) });
+  return res.json({ users: users.map((u) => publicUser(u, req.user)) });
 });
 
 /**
@@ -37,7 +37,11 @@ router.post('/match', rateLimitMiddleware, async (req, res) => {
   const users = await User.find({ phone: { $in: phones }, _id: { $ne: req.user._id } })
     .select(PUBLIC_USER_FIELDS)
     .lean();
-  return res.json({ users: users.map(publicUser) });
+  const ids = users.map((u) => u._id);
+  if (ids.length) {
+    await User.updateOne({ _id: req.user._id }, { $addToSet: { contactIds: { $each: ids } } });
+  }
+  return res.json({ users: users.map((u) => publicUser(u, req.user)) });
 });
 
 /** Batch profile lookup (group members, status owners, call peers). */
@@ -45,13 +49,13 @@ router.post('/batch', rateLimitMiddleware, async (req, res) => {
   const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(String).slice(0, 500);
   if (!ids.length) return res.json({ users: [] });
   const users = await User.find({ _id: { $in: ids } }).select(PUBLIC_USER_FIELDS).lean();
-  return res.json({ users: users.map(publicUser) });
+  return res.json({ users: users.map((u) => publicUser(u, req.user)) });
 });
 
 router.get('/:id', rateLimitMiddleware, async (req, res) => {
   const u = await User.findById(req.params.id).select(PUBLIC_USER_FIELDS).lean();
   if (!u) return res.status(404).json({ error: 'Not found' });
-  return res.json({ user: publicUser(u) });
+  return res.json({ user: publicUser(u, req.user) });
 });
 
 export default router;
