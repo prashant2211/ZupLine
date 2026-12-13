@@ -293,12 +293,19 @@ router.patch('/privacy', requireAuth, rateLimitMiddleware, async (req, res) => {
 });
 
 router.patch('/profile', requireAuth, rateLimitMiddleware, async (req, res) => {
-  const { displayName, about, avatarKey } = req.body || {};
+  const { displayName, about, avatarKey, lastSeenPrivacy, onlinePrivacy } = req.body || {};
   const update = {};
   const unset = {};
   const previousAvatar = req.user.avatarKey || '';
   if (displayName != null) update.displayName = String(displayName).trim().slice(0, 25);
   if (about != null) update.about = String(about).slice(0, 139);
+  if (['everyone', 'contacts', 'nobody'].includes(String(lastSeenPrivacy || ''))) {
+    update.lastSeenPrivacy = String(lastSeenPrivacy);
+  }
+  if (['same', 'nobody'].includes(String(onlinePrivacy || ''))) {
+    update.onlinePrivacy = String(onlinePrivacy);
+  }
+  if (update.lastSeenPrivacy === 'nobody') update.onlinePrivacy = 'nobody';
   let nextAvatar = null;
   if (avatarKey !== undefined) {
     nextAvatar = avatarKey ? String(avatarKey) : '';
@@ -324,6 +331,8 @@ router.patch('/profile', requireAuth, rateLimitMiddleware, async (req, res) => {
       about: u.about,
       avatarKey: u.avatarKey || null,
       identityPublicKey: u.identityPublicKey,
+      lastSeenPrivacy: u.lastSeenPrivacy || 'everyone',
+      onlinePrivacy: u.onlinePrivacy || 'same',
     },
   });
 });

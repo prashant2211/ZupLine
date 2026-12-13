@@ -4,6 +4,7 @@ import { env } from '../config/env.js';
 import { User } from '../models/User.js';
 import { Chat } from '../models/Chat.js';
 import { Call } from '../models/Call.js';
+import { recordCallInChat } from '../services/callChatLog.js';
 import { setRealtimeSink } from '../services/realtime.js';
 import { presenceEventForViewer } from '../services/presencePrivacy.js';
 import { WsBackpressure } from '../services/ws/backpressure.js';
@@ -156,30 +157,157 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     return true;
   }
 
+  function callOccupants(call) {
+    const ids = [call?.callerId, call?.calleeId, ...(call?.participantIds || [])].map(String).filter(Boolean);
+    return [...new Set(ids)];
+  }
+
   async function finishCall(callId, status) {
     const call = await Call.findById(callId);
     if (!call || ['ended', 'missed', 'declined', 'busy'].includes(call.status)) return call;
     call.status = status;
     call.endedAt = new Date();
     await call.save();
-    for (const uid of [call.callerId, call.calleeId]) {
+    for (const uid of callOccupants(call)) {
       if (activeCall.get(uid) === callId) activeCall.delete(uid);
     }
+    recordCallInChat(call).catch((err) => console.error('[ws] call chat log failed', err.message));
     return call;
+  }
+
+  function signalTargets(msg) {
+    if (Array.isArray(msg.to)) return [...new Set(msg.to.map(String).filter(Boolean))];
+    const to = String(msg.to || '');
+    return to ? [to] : [];
   }
 
   async function handleCallSignal(ws, msg) {
     const from = ws.userId;
-    const to = String(msg.to || '');
     const callId = String(msg.callId || '');
     const kind = String(msg.kind || '');
-    if (!to || !callId || !kind) return;
+    const targets = signalTargets(msg);
+    if (!callId || !kind) return;
+
+    if (kind === 'group-invite') {
+      const chatId = String(msg.chatId || msg.data?.chatId || '');
+      if (!chatId) return;
+      const chat = await Chat.findById(chatId).lean();
+      if (!chat || chat.type !== 'group') return;
+      const memberIds = (chat.participants || []).map((p) => String(p.userId));
+      if (!memberIds.includes(from)) return;
+      const invitees = targets.filter((id) => id !== from && memberIds.includes(id)).slice(0, 12);
+      const media = msg.media === 'video' ? 'video' : 'audio';
+      const title = String(msg.data?.title || chat.title || 'Group');
+      await Call.create({
+        _id: callId,
+        callerId: from,
+        calleeId: invitees[0] || from,
+        chatId,
+        scope: 'group',
+        participantIds: [from, ...invitees],
+        groupTitle: title,
+        media,
+        status: 'ringing',
+      }).catch(() => {});
+      activeCall.set(from, callId);
+      const relay = {
+        t: 'call.signal',
+        from,
+        callId,
+        kind,
+        media,
+        data: { ...(msg.data && typeof msg.data === 'object' ? msg.data : {}), chatId, title },
+      };
+      for (const to of invitees) {
+        if (activeCall.has(to) && activeCall.get(to) !== callId) {
+          sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'busy' });
+          continue;
+        }
+        if (!socketsByUser.has(to)) {
+          sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'unavailable' });
+          continue;
+        }
+        activeCall.set(to, callId);
+        sendToUser(to, relay);
+      }
+      return;
+    }
+
+    if (kind === 'group-join') {
+      await Call.updateOne(
+        { _id: callId },
+        { $set: { status: 'answered', answeredAt: new Date() }, $addToSet: { participantIds: from } },
+      );
+      activeCall.set(from, callId);
+      for (const to of targets) {
+        sendToUser(to, { t: 'call.signal', from, callId, kind, media: msg.media, data: msg.data });
+      }
+      const others = socketsByUser.get(from);
+      if (others) for (const s of others) if (s !== ws) sendRaw(s, { t: 'call.signal', from, callId, kind: 'handled' });
+      return;
+    }
+
+    if (kind === 'group-reject') {
+      if (activeCall.get(from) === callId) activeCall.delete(from);
+      for (const to of targets) {
+        sendToUser(to, { t: 'call.signal', from, callId, kind, media: msg.media, data: msg.data });
+      }
+      return;
+    }
+
+    if (kind === 'group-leave') {
+      if (activeCall.get(from) === callId) activeCall.delete(from);
+      for (const to of targets) {
+        sendToUser(to, { t: 'call.signal', from, callId, kind, media: msg.media, data: msg.data });
+      }
+      const stillIn = [...activeCall.values()].some((cid) => cid === callId);
+      if (!stillIn) {
+        const existing = await Call.findById(callId).lean();
+        await finishCall(callId, existing?.status === 'answered' ? 'ended' : 'missed');
+      }
+      return;
+    }
+
+    if (kind === 'group-end') {
+      const existing = await Call.findById(callId).lean();
+      const occupants = new Set([...callOccupants(existing || {}), ...targets]);
+      await finishCall(callId, existing?.status === 'answered' ? 'ended' : 'missed');
+      for (const to of occupants) {
+        if (to !== from) sendToUser(to, { t: 'call.signal', from, callId, kind: 'group-end', media: msg.media, data: msg.data });
+      }
+      return;
+    }
+
+    if (kind.startsWith('group-')) {
+      for (const to of targets) {
+        sendToUser(to, { t: 'call.signal', from, callId, kind, media: msg.media, data: msg.data });
+      }
+      return;
+    }
+
+    const to = targets[0];
+    if (!to) return;
     const relay = { t: 'call.signal', from, callId, kind, media: msg.media, data: msg.data };
 
     if (kind === 'offer') {
       const media = msg.media === 'video' ? 'video' : 'audio';
       const busy = activeCall.has(to) && activeCall.get(to) !== callId;
-      await Call.create({ _id: callId, callerId: from, calleeId: to, media, status: 'ringing' }).catch(() => {});
+      const dm = await Chat.findOne({
+        type: 'direct',
+        'participants.userId': { $all: [from, to] },
+        $expr: { $eq: [{ $size: '$participants' }, 2] },
+      })
+        .select('_id')
+        .lean();
+      await Call.create({
+        _id: callId,
+        callerId: from,
+        calleeId: to,
+        media,
+        status: 'ringing',
+        scope: 'direct',
+        chatId: dm?._id,
+      }).catch(() => {});
       if (busy) {
         await finishCall(callId, 'busy');
         sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'busy' });
@@ -198,7 +326,6 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     if (kind === 'answer') {
       await Call.updateOne({ _id: callId, status: 'ringing' }, { $set: { status: 'answered', answeredAt: new Date() } });
       sendToUser(to, relay);
-      // Stop ringing on the callee's other devices
       const others = socketsByUser.get(from);
       if (others) for (const s of others) if (s !== ws) sendRaw(s, { t: 'call.signal', from: to, callId, kind: 'handled' });
       return;
@@ -214,7 +341,6 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       sendToUser(to, relay);
       return;
     }
-    // ice, ringing, media toggles
     sendToUser(to, relay);
   }
 

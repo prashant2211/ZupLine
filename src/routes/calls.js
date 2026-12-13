@@ -10,29 +10,40 @@ router.use(requireAuth);
 
 router.get('/', rateLimitMiddleware, async (req, res) => {
   const me = req.user._id;
-  const calls = await Call.find({ $or: [{ callerId: me }, { calleeId: me }] })
+  const calls = await Call.find({
+    $or: [{ callerId: me }, { calleeId: me }, { participantIds: me }],
+  })
     .sort({ startedAt: -1 })
     .limit(150)
     .lean();
-  const peerIds = calls.map((c) => (c.callerId === me ? c.calleeId : c.callerId));
+  const peerIds = calls.flatMap((c) => {
+    if (c.scope === 'group') return [];
+    return [c.callerId === me ? c.calleeId : c.callerId];
+  });
   const users = await User.find({ _id: { $in: [...new Set(peerIds)] } }).select(PUBLIC_USER_FIELDS).lean();
   const map = new Map(users.map((u) => [u._id, u]));
   return res.json({
     calls: calls.map((c) => {
       const outgoing = c.callerId === me;
+      const group = c.scope === 'group';
       const peerId = outgoing ? c.calleeId : c.callerId;
       return {
         id: c._id,
         media: c.media,
         status: c.status,
         outgoing,
+        group,
+        chatId: c.chatId || null,
+        groupTitle: c.groupTitle || '',
         missed: !outgoing && ['missed', 'ringing'].includes(c.status),
         startedAt: c.startedAt,
         answeredAt: c.answeredAt,
         endedAt: c.endedAt,
         durationSec:
           c.answeredAt && c.endedAt ? Math.max(0, Math.round((c.endedAt - c.answeredAt) / 1000)) : 0,
-        peer: publicUser(map.get(peerId), req.user) || { id: peerId },
+        peer: group
+          ? { id: c.chatId, displayName: c.groupTitle || 'Group' }
+          : publicUser(map.get(peerId), req.user) || { id: peerId },
       };
     }),
   });

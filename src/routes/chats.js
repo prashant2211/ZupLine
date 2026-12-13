@@ -27,8 +27,8 @@ function pickShard(chatKey) {
   return chosen;
 }
 
-const participantIds = (chat) => chat.participants.map((p) => p.userId);
-const myPart = (chat, me) => chat.participants.find((p) => p.userId === me);
+const participantIds = (chat) => chat.participants.map((p) => String(p.userId));
+const myPart = (chat, me) => chat.participants.find((p) => String(p.userId) === String(me));
 const isAdmin = (chat, me) => ['admin', 'owner'].includes(myPart(chat, me)?.role);
 
 /** Visible to a member unless they deleted it and nothing new arrived since. */
@@ -42,7 +42,7 @@ function visibleTo(chat, me) {
 async function loadUsers(ids) {
   if (!ids.length) return new Map();
   const users = await User.find({ _id: { $in: [...new Set(ids)] } }).select(PUBLIC_USER_FIELDS).lean();
-  return new Map(users.map((u) => [u._id, u]));
+  return new Map(users.map((u) => [String(u._id), u]));
 }
 
 function serializeChat(c, me, { users, unread = 0, lastStatus = null, viewer = null }) {
@@ -82,12 +82,12 @@ function serializeChat(c, me, { users, unread = 0, lastStatus = null, viewer = n
     members: [],
   };
   if (c.type === 'direct') {
-    const peerId = participantIds(c).find((id) => id !== me);
-    out.peer = publicUser(users.get(peerId), viewer);
+    const peerId = participantIds(c).find((id) => id !== String(me));
+    out.peer = publicUser(users.get(String(peerId)), viewer);
   } else {
     out.members = c.participants
       .map((x) => {
-        const u = users.get(x.userId);
+        const u = users.get(String(x.userId));
         return u ? { ...publicUser(u, viewer), role: x.role } : null;
       })
       .filter(Boolean);
@@ -462,6 +462,27 @@ router.patch('/:chatId', rateLimitMiddleware, async (req, res) => {
   for (const e of events) emitToUsers(participantIds(chat), { t: 'message.created', payload: e });
   await announce(chat);
   return res.json({ ok: true });
+});
+
+/** Fill missing group session wraps. Never overwrites an existing blob. */
+router.post('/:chatId/session-keys', rateLimitMiddleware, async (req, res) => {
+  const chat = await memberChat(req, res);
+  if (!chat) return;
+  if (chat.type !== 'group') return res.status(400).json({ error: 'Not a group' });
+  const wraps = Array.isArray(req.body?.wraps) ? req.body.wraps : [];
+  let n = 0;
+  for (const w of wraps) {
+    const uid = String(w?.userId || '');
+    const blob = String(w?.blob || '');
+    if (!uid || !blob) continue;
+    const p = myPart(chat, uid);
+    if (!p || p.encryptedSessionBlob) continue;
+    p.encryptedSessionBlob = blob;
+    p.sessionWrappedBy = req.user._id;
+    n++;
+  }
+  if (n) await chat.save();
+  return res.json({ ok: true, filled: n });
 });
 
 /** Group: add members; caller supplies the group key wrapped for each new member. */

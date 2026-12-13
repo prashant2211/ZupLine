@@ -5,6 +5,10 @@ const callSchema = new mongoose.Schema(
     _id: { type: String },
     callerId: { type: String, required: true, index: true },
     calleeId: { type: String, required: true, index: true },
+    chatId: { type: String, index: true },
+    scope: { type: String, enum: ['direct', 'group'], default: 'direct' },
+    participantIds: { type: [String], default: [] },
+    groupTitle: { type: String, default: '' },
     media: { type: String, enum: ['audio', 'video'], default: 'audio' },
     status: {
       type: String,
@@ -20,5 +24,6 @@ const callSchema = new mongoose.Schema(
 
 callSchema.index({ callerId: 1, startedAt: -1 });
 callSchema.index({ calleeId: 1, startedAt: -1 });
+callSchema.index({ participantIds: 1, startedAt: -1 });
 
 export const Call = mongoose.model('Call', callSchema);

@@ -28,7 +28,7 @@ router.use(requireAuth);
 async function assertChatMember(chatId, userId) {
   const chat = await Chat.findById(chatId);
   if (!chat) return null;
-  if (!chat.participants.some((p) => p.userId === userId)) return null;
+  if (!chat.participants.some((p) => String(p.userId) === String(userId))) return null;
   return chat;
 }
 
