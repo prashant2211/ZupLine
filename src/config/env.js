@@ -1,0 +1,37 @@
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// .env wins over a stale AWS_REGION exported in the shell that started the process.
+dotenv.config({ path: path.resolve(__dirname, '../../.env'), override: true });
+
+const required = ['MONGODB_URI', 'JWT_SECRET', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'S3_BUCKET'];
+
+for (const key of required) {
+  if (!process.env[key]) {
+    console.warn(`[config] Missing env: ${key}`);
+  }
+}
+
+export const env = {
+  port: Number(process.env.PORT || 8080),
+  nodeEnv: process.env.NODE_ENV || 'development',
+  mongoUri: process.env.MONGODB_URI,
+  jwtSecret: process.env.JWT_SECRET || 'dev-secret',
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || '30d',
+  aws: {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+    region: (process.env.AWS_REGION || 'ap-south-2').trim(),
+    bucket: process.env.S3_BUCKET || 'letstalks',
+  },
+  otpDevMode: process.env.OTP_DEV_MODE !== 'false',
+  serverNodeId: Number(process.env.SERVER_NODE_ID || 1),
+  datacenterId: Number(process.env.DATACENTER_ID || 1),
+  dedupWindowMs: Number(process.env.DEDUP_WINDOW_MS || 120_000),
+  rateLimit: {
+    capacity: Number(process.env.RATE_LIMIT_CAPACITY || 100),
+    refillPerSec: Number(process.env.RATE_LIMIT_REFILL_PER_SEC || 20),
+  },
+};

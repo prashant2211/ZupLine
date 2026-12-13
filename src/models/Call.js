@@ -1,0 +1,24 @@
+import mongoose from 'mongoose';
+
+const callSchema = new mongoose.Schema(
+  {
+    _id: { type: String },
+    callerId: { type: String, required: true, index: true },
+    calleeId: { type: String, required: true, index: true },
+    media: { type: String, enum: ['audio', 'video'], default: 'audio' },
+    status: {
+      type: String,
+      enum: ['ringing', 'answered', 'missed', 'declined', 'ended', 'busy'],
+      default: 'ringing',
+    },
+    startedAt: { type: Date, default: Date.now },
+    answeredAt: Date,
+    endedAt: Date,
+  },
+  { timestamps: true, _id: false },
+);
+
+callSchema.index({ callerId: 1, startedAt: -1 });
+callSchema.index({ calleeId: 1, startedAt: -1 });
+
+export const Call = mongoose.model('Call', callSchema);
