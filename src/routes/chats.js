@@ -464,19 +464,21 @@ router.patch('/:chatId', rateLimitMiddleware, async (req, res) => {
   return res.json({ ok: true });
 });
 
-/** Fill missing group session wraps. Never overwrites an existing blob. */
+/** Fill (or replace) group session wraps for members. */
 router.post('/:chatId/session-keys', rateLimitMiddleware, async (req, res) => {
   const chat = await memberChat(req, res);
   if (!chat) return;
   if (chat.type !== 'group') return res.status(400).json({ error: 'Not a group' });
   const wraps = Array.isArray(req.body?.wraps) ? req.body.wraps : [];
+  const replace = Boolean(req.body?.replace);
   let n = 0;
   for (const w of wraps) {
     const uid = String(w?.userId || '');
     const blob = String(w?.blob || '');
     if (!uid || !blob) continue;
     const p = myPart(chat, uid);
-    if (!p || p.encryptedSessionBlob) continue;
+    if (!p) continue;
+    if (p.encryptedSessionBlob && !replace) continue;
     p.encryptedSessionBlob = blob;
     p.sessionWrappedBy = req.user._id;
     n++;

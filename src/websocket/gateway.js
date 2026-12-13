@@ -150,10 +150,23 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   // userId -> callId while ringing / in a call (busy detection)
   const activeCall = new Map();
 
+  function sendRawUrgent(ws, obj) {
+    if (ws.readyState !== 1) return;
+    try {
+      ws.send(JSON.stringify(obj));
+    } catch (err) {
+      console.error('[ws] urgent send failed', err.message);
+    }
+  }
+
   function sendToUser(userId, event) {
     const set = socketsByUser.get(String(userId));
     if (!set) return false;
-    for (const s of set) sendRaw(s, event);
+    const urgent = event?.t === 'call.signal';
+    for (const s of set) {
+      if (urgent) sendRawUrgent(s, event);
+      else sendRaw(s, event);
+    }
     return true;
   }
 
@@ -292,13 +305,6 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     if (kind === 'offer') {
       const media = msg.media === 'video' ? 'video' : 'audio';
       const busy = activeCall.has(to) && activeCall.get(to) !== callId;
-      const dm = await Chat.findOne({
-        type: 'direct',
-        'participants.userId': { $all: [from, to] },
-        $expr: { $eq: [{ $size: '$participants' }, 2] },
-      })
-        .select('_id')
-        .lean();
       await Call.create({
         _id: callId,
         callerId: from,
@@ -306,8 +312,17 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         media,
         status: 'ringing',
         scope: 'direct',
-        chatId: dm?._id,
       }).catch(() => {});
+      Chat.findOne({
+        type: 'direct',
+        'participants.userId': { $all: [from, to] },
+      })
+        .select('_id')
+        .lean()
+        .then((dm) => {
+          if (dm?._id) return Call.updateOne({ _id: callId }, { $set: { chatId: dm._id } });
+        })
+        .catch(() => {});
       if (busy) {
         await finishCall(callId, 'busy');
         sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'busy' });
@@ -428,14 +443,8 @@ export function createWsGateway(server, { onPublishReady } = {}) {
             const lastSeenAt = new Date();
             await User.updateOne({ _id: ws.userId }, { $set: { isOnline: false, lastSeenAt } });
             announcePresence(ws.userId, false, lastSeenAt);
-            const callId = activeCall.get(ws.userId);
-            if (callId) {
-              const call = await finishCall(callId, 'ended');
-              if (call) {
-                const peer = call.callerId === ws.userId ? call.calleeId : call.callerId;
-                sendToUser(peer, { t: 'call.signal', from: ws.userId, callId, kind: 'end' });
-              }
-            }
+            // Do not hang up an in-progress call when the socket drops (camera
+            // permission UI and mobile networks reconnect constantly).
           }
         }
       });
