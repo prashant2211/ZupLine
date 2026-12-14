@@ -15,7 +15,7 @@ import callRoutes from './routes/calls.js';
 import maskRoutes from './routes/mask.js';
 import { createWsGateway } from './websocket/gateway.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
-import { initPush, notifyMessagePush } from './services/push/fcm.js';
+import { initPush, isPushReady } from './services/push/fcm.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -40,6 +40,7 @@ app.get('/health', (_req, res) => {
     ts: Date.now(),
     mongo: mongoose.connection.readyState === 1,
     s3Region: env.aws.region,
+    fcm: isPushReady(),
   });
 });
 
@@ -89,9 +90,6 @@ async function main() {
     onPublishReady: (pub) => {
       messageOutbox.start(async (ev) => {
         pub(ev);
-        if (ev.type === 'message.created') {
-          notifyMessagePush(ev.payload).catch((err) => console.error('[push]', err.message || err));
-        }
       });
     },
   });

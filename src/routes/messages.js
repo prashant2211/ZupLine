@@ -15,6 +15,7 @@ import { deleteMedia } from '../services/media/s3.js';
 import { Media } from '../models/Media.js';
 import { wipeMessageDoc, stripChatPreview, stillNeeded } from '../services/media/purge.js';
 import { mergeReceipt, rollupReceipts } from '../services/receipts.js';
+import { notifyMessagePush } from '../services/push/fcm.js';
 
 const router = Router();
 const dedup = new DeduplicationWindow({ windowMs: env.dedupWindowMs });
@@ -185,17 +186,19 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
     const payload = serializeMessage(doc.toObject(), req.user._id);
     dedup.set(idempotencyKey, payload);
 
+    const fanout = {
+      ...payload,
+      participantIds: participantIds(chat),
+      chatType: chat.type,
+    };
     await messageOutbox.enqueue(null, {
       aggregateType: 'message',
       aggregateId: doc._id,
       type: 'message.created',
-      payload: {
-        ...payload,
-        participantIds: participantIds(chat),
-        chatType: chat.type,
-      },
+      payload: fanout,
       sagaId: `msg-${doc._id}`,
     });
+    notifyMessagePush(fanout).catch((err) => console.error('[push]', err.message || err));
 
     return res.status(201).json({ message: payload, duplicate: false });
   } catch (err) {
