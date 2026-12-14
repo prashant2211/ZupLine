@@ -337,6 +337,31 @@ router.patch('/profile', requireAuth, rateLimitMiddleware, async (req, res) => {
   });
 });
 
+/** Store FCM token so the phone can be notified when the app is closed. */
+router.post('/push-token', requireAuth, rateLimitMiddleware, async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const deviceId = String(req.body?.deviceId || 'android').trim().slice(0, 80);
+  const platform = String(req.body?.platform || 'android').slice(0, 32);
+  if (!token || token.length < 20) return res.status(400).json({ error: 'token required' });
+  const user = await User.findById(req.user._id);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  await User.updateMany(
+    { _id: { $ne: user._id }, 'devices.pushToken': token },
+    { $unset: { 'devices.$[el].pushToken': 1 } },
+    { arrayFilters: [{ 'el.pushToken': token }] },
+  );
+  const existing = user.devices.find((d) => String(d.deviceId) === deviceId);
+  if (existing) {
+    existing.pushToken = token;
+    existing.platform = platform || existing.platform;
+    existing.lastSeenAt = new Date();
+  } else {
+    user.devices.push({ deviceId, platform, pushToken: token, lastSeenAt: new Date() });
+  }
+  await user.save();
+  return res.json({ ok: true });
+});
+
 /** Publish this device's E2E identity public key (P-256, uncompressed, base64). */
 router.post('/keys', requireAuth, rateLimitMiddleware, async (req, res) => {
   const key = String(req.body?.identityPublicKey || '');
