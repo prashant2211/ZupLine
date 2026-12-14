@@ -1,13 +1,15 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import admin from 'firebase-admin';
+import { initializeApp, getApps, cert } from 'firebase-admin/app';
+import { getMessaging } from 'firebase-admin/messaging';
 import { User } from '../../models/User.js';
 import { Chat } from '../../models/Chat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let ready = false;
+let messaging = null;
 
 function loadServiceAccount() {
   const fileEnv = process.env.FIREBASE_SERVICE_ACCOUNT_FILE;
@@ -43,31 +45,56 @@ function loadServiceAccount() {
 }
 
 export function isPushReady() {
-  return ready;
+  return ready && Boolean(messaging);
 }
 
 export function initPush() {
-  if (ready) return true;
+  if (ready && messaging) return true;
+
   try {
     const cred = loadServiceAccount();
+
     if (!cred?.client_email || !cred?.private_key) {
-      console.warn('[push] FIREBASE_SERVICE_ACCOUNT missing — closed-app alerts need FCM');
+      console.warn('[push] Firebase service account missing');
       return false;
     }
-    if (!admin.apps.length) {
-      admin.initializeApp({ credential: admin.credential.cert(cred) });
-    }
+
+    const existingApp = getApps().find(
+      (app) => app.name === '[DEFAULT]'
+    );
+
+    const app =
+      existingApp ||
+      initializeApp({
+        credential: cert(cred),
+      });
+
+    messaging = getMessaging(app);
+
     ready = true;
-    console.log('[push] FCM ready project', cred.project_id || '');
+
+    console.log(
+      '[push] FCM ready project:',
+      cred.project_id || ''
+    );
+
     return true;
+
   } catch (err) {
-    console.error('[push] init failed:', err.message || err);
+    ready = false;
+    messaging = null;
+
+    console.error(
+      '[push] init failed:',
+      err.message || err
+    );
+
     return false;
   }
 }
 
 export async function notifyMessagePush(payload) {
-  if (!ready && !initPush()) return;
+  if (!messaging && !initPush()) return;
   if (!payload || payload.contentType === 'system') return;
   const chatId = String(payload.chatId || '');
   const senderId = String(payload.senderId || '');
@@ -112,7 +139,7 @@ export async function notifyMessagePush(payload) {
   }
 
   try {
-    const res = await admin.messaging().sendEachForMulticast({
+    const res = await messaging.sendEachForMulticast({
       tokens: unique,
       notification: { title, body },
       data: { chatId, type: 'message', title, body },
@@ -144,7 +171,7 @@ export async function notifyMessagePush(payload) {
   } catch (err) {
     console.error('[push] send failed:', err.message || err);
   }
-}ƒ
+}
 
 async function dropTokens(tokens) {
   if (!tokens.length) return;
