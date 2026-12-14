@@ -144,7 +144,7 @@ export async function notifyMessagePush(payload) {
   } catch (err) {
     console.error('[push] send failed:', err.message || err);
   }
-}
+}ƒ
 
 async function dropTokens(tokens) {
   if (!tokens.length) return;
