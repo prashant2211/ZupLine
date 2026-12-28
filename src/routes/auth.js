@@ -8,6 +8,7 @@ import { keyedPartition } from '../services/hashing/consistentHash.js';
 import { signToken, requireAuth } from '../middleware/auth.js';
 import { rateLimitMiddleware } from '../middleware/rateLimit.js';
 import { deleteMedia, listKeys } from '../services/media/s3.js';
+import { rememberIdentityKey } from '../services/userView.js';
 
 const router = Router();
 const PARTITIONS = 64;
@@ -45,13 +46,14 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
   }
   if (user) {
     if (countryCode) user.countryCode = String(countryCode);
-    if (identityPublicKey) user.identityPublicKey = identityPublicKey;
+    rememberIdentityKey(user, identityPublicKey);
     if (deviceId) {
       const existing = user.devices.find((d) => d.deviceId === deviceId);
       if (existing) {
         existing.lastSeenAt = new Date();
         existing.platform = platform || existing.platform;
-        if (identityPublicKey) existing.publicKey = identityPublicKey;
+        if (identityPublicKey && !existing.publicKey) existing.publicKey = identityPublicKey;
+        else if (identityPublicKey) existing.publicKey = identityPublicKey;
       } else {
         user.devices.push({
           deviceId,
@@ -366,8 +368,11 @@ router.post('/push-token', requireAuth, rateLimitMiddleware, async (req, res) =>
 router.post('/keys', requireAuth, rateLimitMiddleware, async (req, res) => {
   const key = String(req.body?.identityPublicKey || '');
   if (key.length < 60 || key.length > 200) return res.status(400).json({ error: 'Invalid key' });
-  await User.updateOne({ _id: req.user._id }, { $set: { identityPublicKey: key } });
-  return res.json({ ok: true });
+  const user = await User.findById(req.user._id);
+  if (!user) return res.status(404).json({ error: 'Not found' });
+  rememberIdentityKey(user, key);
+  await user.save();
+  return res.json({ ok: true, identityPublicKeys: user.identityPublicKeys || [] });
 });
 
 export default router;

@@ -129,7 +129,7 @@ async function tokensForUsers(userIds) {
   return [...new Set(tokens)];
 }
 
-async function sendData(tokens, data, { ttlMs = 86_400_000 } = {}) {
+async function sendData(tokens, data, { ttlMs = 86_400_000, channelId = 'zupline_messages' } = {}) {
   if (!messaging && !initPush()) return;
   const unique = tokens.filter(Boolean);
   if (!unique.length) return;
@@ -138,6 +138,9 @@ async function sendData(tokens, data, { ttlMs = 86_400_000 } = {}) {
     if (v == null) continue;
     payload[k] = String(v);
   }
+  const title = payload.title || 'ZupLine';
+  const body = payload.body || 'New message';
+  const isCall = payload.type === 'call';
   const stale = [];
   for (let i = 0; i < unique.length; i += 500) {
     const batch = unique.slice(i, i + 500);
@@ -145,10 +148,33 @@ async function sendData(tokens, data, { ttlMs = 86_400_000 } = {}) {
       const res = await messaging.sendEachForMulticast({
         tokens: batch,
         data: payload,
-        android: { priority: 'high', ttl: ttlMs },
+        // Calls: system banner so the phone rings if Dart is dead.
+        // Messages: data-only — one local shade with text + Reply (no second FCM tray item).
+        ...(isCall
+          ? {
+              notification: { title, body },
+              android: {
+                priority: 'high',
+                ttl: ttlMs,
+                notification: {
+                  channelId: 'zupline_calls',
+                  sound: 'default',
+                  defaultVibrateTimings: true,
+                  visibility: 'public',
+                  priority: 'high',
+                },
+              },
+            }
+          : {
+              android: { priority: 'high', ttl: ttlMs },
+            }),
         apns: {
-          headers: { 'apns-priority': '10' },
-          payload: { aps: { 'content-available': 1, sound: 'default' } },
+          headers: { 'apns-priority': isCall ? '10' : '5' },
+          payload: {
+            aps: isCall
+              ? { sound: 'default', badge: 1, alert: { title, body } }
+              : { 'content-available': 1, sound: 'default', badge: 1 },
+          },
         },
       });
       console.log('[push] sent', res.successCount, 'fail', res.failureCount, payload.type, payload.chatId || payload.callId || '');
@@ -189,24 +215,31 @@ export async function notifyMessagePush(payload) {
   const targets = recipients.filter((id) => !muted.has(id));
   if (!targets.length) return;
 
-  const sender = await User.findById(senderId).select('displayName').lean();
+  const sender = await User.findById(senderId).select('displayName identityPublicKey identityPublicKeys').lean();
   const senderName = (sender?.displayName || '').trim();
   const isGroup = chat.type === 'group';
   const title = isGroup ? (chat.title || 'Group') : senderName || 'ZupLine';
-  const preview = clipPreview(payload.notifyPreview, payload.contentType);
-  const body = isGroup && senderName ? `${senderName}: ${preview}` : preview;
+  const contentType = payload.contentType || 'text';
+  const preview = clipPreview(payload.notifyPreview, contentType);
   const tokens = await tokensForUsers(targets);
   if (!tokens.length) {
     console.warn('[push] no tokens for', targets.length, 'recipients chat', chatId);
     return;
   }
+  const senderPub = String(sender?.identityPublicKey || (sender?.identityPublicKeys || [])[0] || '');
+  // FCM rejects data over 4 KB. A cut ciphertext cannot be decrypted, so send all or nothing.
+  const cipher = String(payload.ciphertext || '');
   await sendData(tokens, {
     type: 'message',
     chatId,
     title,
-    body,
-    contentType: payload.contentType || 'text',
+    body: preview,
+    preview,
+    senderName: senderName || title,
+    contentType,
     senderId,
+    senderPub,
+    cipher: cipher.length <= 2400 ? cipher : '',
     isGroup: isGroup ? '1' : '0',
   });
 }
@@ -231,7 +264,7 @@ export async function notifyCallPush({ userIds, callId, from, media, title, chat
       body: video ? 'Incoming video call' : 'Incoming voice call',
       chatId: chatId || '',
     },
-    { ttlMs: 45_000 },
+    { ttlMs: 45_000, channelId: 'zupline_calls' },
   );
 }
 
