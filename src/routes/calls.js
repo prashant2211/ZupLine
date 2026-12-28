@@ -9,8 +9,8 @@ import { iceServers } from '../services/calls/ice.js';
 const router = Router();
 router.use(requireAuth);
 
-router.get('/ice', rateLimitMiddleware, (_req, res) => {
-  return res.json({ iceServers: iceServers() });
+router.get('/ice', rateLimitMiddleware, (req, res) => {
+  return res.json({ iceServers: iceServers(String(req.user._id)) });
 });
 
 router.get('/:id/ring', rateLimitMiddleware, async (req, res) => {

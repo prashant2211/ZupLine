@@ -249,6 +249,21 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     return to ? [to] : [];
   }
 
+  // One call's signals are handled in the order they came. Otherwise network candidates
+  // overtake the offer while it is being saved, and the other phone throws them away.
+  const callQueues = new Map();
+
+  function queueCallSignal(ws, msg) {
+    const id = String(msg.callId || '');
+    const next = (callQueues.get(id) || Promise.resolve())
+      .then(() => handleCallSignal(ws, msg))
+      .catch((err) => console.error('[ws] call signal failed', err.message))
+      .finally(() => {
+        if (callQueues.get(id) === next) callQueues.delete(id);
+      });
+    callQueues.set(id, next);
+  }
+
   async function handleCallSignal(ws, msg) {
     const from = ws.userId;
     const callId = String(msg.callId || '');
@@ -362,6 +377,13 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     const relay = { t: 'call.signal', from, callId, kind, media: msg.media, data: msg.data };
 
     if (kind === 'offer') {
+      // Someone starting a new call has left the old one, even if we never heard it end.
+      const old = activeCall.get(from);
+      if (old && old !== callId) {
+        const was = await Call.findById(old).lean();
+        await finishCall(old, was?.status === 'answered' ? 'ended' : 'missed');
+        activeCall.delete(from);
+      }
       const media = msg.media === 'video' ? 'video' : 'audio';
       const busy = activeCall.has(to) && activeCall.get(to) !== callId;
       const offer = msg.data && typeof msg.data === 'object' ? msg.data : {};
@@ -406,8 +428,9 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     }
     if (kind === 'ice') {
       sendToUser(to, relay);
-      if (!socketsByUser.has(to) && msg.data) {
-        await Call.updateOne(
+      // Always keep them while ringing: a just-closed app can look connected for a while.
+      if (msg.data) {
+        Call.updateOne(
           { _id: callId, status: 'ringing' },
           { $push: { iceCandidates: { $each: [msg.data], $slice: -40 } } },
         ).catch(() => {});
@@ -416,21 +439,26 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     }
     if (kind === 'answer') {
       clearRingTimer(callId);
-      await Call.updateOne({ _id: callId, status: 'ringing' }, { $set: { status: 'answered', answeredAt: new Date() } });
       sendToUser(to, relay);
+      await Call.updateOne({ _id: callId, status: 'ringing' }, { $set: { status: 'answered', answeredAt: new Date() } });
       const others = socketsByUser.get(from);
       if (others) for (const s of others) if (s !== ws) sendRaw(s, { t: 'call.signal', from: to, callId, kind: 'handled' });
       return;
     }
     if (kind === 'reject') {
-      await finishCall(callId, 'declined');
       sendToUser(to, relay);
+      await finishCall(callId, 'declined');
+      return;
+    }
+    if (kind === 'busy') {
+      sendToUser(to, relay);
+      await finishCall(callId, 'busy');
       return;
     }
     if (kind === 'end') {
+      sendToUser(to, relay);
       const call = await Call.findById(callId).lean();
       await finishCall(callId, call?.status === 'answered' ? 'ended' : 'missed');
-      sendToUser(to, relay);
       return;
     }
     sendToUser(to, relay);
@@ -506,7 +534,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
           return;
         }
         if (msg.t === 'call.signal') {
-          handleCallSignal(ws, msg).catch((err) => console.error('[ws] call signal failed', err.message));
+          queueCallSignal(ws, msg);
           return;
         }
       });
@@ -521,6 +549,14 @@ export function createWsGateway(server, { onPublishReady } = {}) {
             const lastSeenAt = new Date();
             await User.updateOne({ _id: ws.userId }, { $set: { isOnline: false, lastSeenAt } });
             announcePresence(ws.userId, false, lastSeenAt);
+            // Someone who stays away is no longer on a call, or they would be "busy" forever.
+            const uid = String(ws.userId);
+            const callId = activeCall.get(uid);
+            if (callId) {
+              setTimeout(() => {
+                if (!socketsByUser.has(uid) && activeCall.get(uid) === callId) activeCall.delete(uid);
+              }, 90_000).unref?.();
+            }
             // Do not hang up an in-progress call when the socket drops (camera
             // permission UI and mobile networks reconnect constantly).
           }

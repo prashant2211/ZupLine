@@ -19,6 +19,11 @@ import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { initPush, isPushReady } from './services/push/fcm.js';
 import { hasCustomTurn } from './services/calls/ice.js';
 
+// A short database or network drop must not take the whole server, and every call, down.
+process.on('unhandledRejection', (err) => {
+  console.error('[server] unhandled', err?.message || err);
+});
+
 const app = express();
 app.set('trust proxy', 1);
 
