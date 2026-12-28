@@ -26,6 +26,8 @@ export const env = {
     region: (process.env.AWS_REGION || 'ap-south-2').trim(),
     bucket: process.env.S3_BUCKET || 'letstalks',
   },
+  /** Protects saved chat keys. Losing or changing it makes every saved vault unopenable. */
+  keyVaultSecret: (process.env.KEY_VAULT_SECRET || '').trim(),
   otpDevMode: process.env.OTP_DEV_MODE !== 'false',
   serverNodeId: Number(process.env.SERVER_NODE_ID || 1),
   datacenterId: Number(process.env.DATACENTER_ID || 1),

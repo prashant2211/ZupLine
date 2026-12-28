@@ -13,6 +13,7 @@ import statusRoutes from './routes/status.js';
 import userRoutes from './routes/users.js';
 import callRoutes from './routes/calls.js';
 import maskRoutes from './routes/mask.js';
+import vaultRoutes, { isVaultReady } from './routes/vault.js';
 import { createWsGateway } from './websocket/gateway.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { initPush, isPushReady } from './services/push/fcm.js';
@@ -43,6 +44,7 @@ app.get('/health', (_req, res) => {
     s3Region: env.aws.region,
     fcm: isPushReady(),
     turn: hasCustomTurn(),
+    vault: isVaultReady(),
   });
 });
 
@@ -54,6 +56,7 @@ app.use('/api/status', statusRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api/mask', maskRoutes);
+app.use('/api/vault', vaultRoutes);
 
 app.use(rateLimitMiddleware);
 app.use((err, _req, res, _next) => {
