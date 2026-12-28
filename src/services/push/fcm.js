@@ -93,8 +93,107 @@ export function initPush() {
   }
 }
 
-export async function notifyMessagePush(payload) {
+function clipPreview(text, contentType) {
+  const t = String(text || '')
+    .replace(/[\u0000-\u001F]+/g, ' ')
+    .trim();
+  if (t) return t.slice(0, 180);
+  switch (contentType) {
+    case 'image':
+      return 'Photo';
+    case 'video':
+      return 'Video';
+    case 'voice':
+    case 'audio':
+      return 'Voice message';
+    case 'document':
+      return 'Document';
+    case 'location':
+      return 'Location';
+    case 'contact':
+      return 'Contact';
+    default:
+      return 'New message';
+  }
+}
+
+async function tokensForUsers(userIds) {
+  const users = await User.find({ _id: { $in: userIds } }).select('devices').lean();
+  const tokens = [];
+  for (const u of users) {
+    for (const d of u.devices || []) {
+      const t = d.pushToken?.toString();
+      if (t) tokens.push(t);
+    }
+  }
+  return [...new Set(tokens)];
+}
+
+async function sendData(tokens, data, { ttlMs = 86_400_000, channelId = 'zupline_messages' } = {}) {
   if (!messaging && !initPush()) return;
+  const unique = tokens.filter(Boolean);
+  if (!unique.length) return;
+  const payload = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v == null) continue;
+    payload[k] = String(v);
+  }
+  const title = payload.title || 'ZupLine';
+  const body = payload.body || 'New message';
+  const isCall = payload.type === 'call';
+  const stale = [];
+  for (let i = 0; i < unique.length; i += 500) {
+    const batch = unique.slice(i, i + 500);
+    try {
+      const res = await messaging.sendEachForMulticast({
+        tokens: batch,
+        data: payload,
+        // Calls: system banner so the phone rings if Dart is dead.
+        // Messages: data-only — one local shade with text + Reply (no second FCM tray item).
+        ...(isCall
+          ? {
+              notification: { title, body },
+              android: {
+                priority: 'high',
+                ttl: ttlMs,
+                notification: {
+                  channelId: 'zupline_calls',
+                  sound: 'default',
+                  defaultVibrateTimings: true,
+                  visibility: 'public',
+                  priority: 'high',
+                },
+              },
+            }
+          : {
+              android: { priority: 'high', ttl: ttlMs },
+            }),
+        apns: {
+          headers: { 'apns-priority': isCall ? '10' : '5' },
+          payload: {
+            aps: isCall
+              ? { sound: 'default', badge: 1, alert: { title, body } }
+              : { 'content-available': 1, sound: 'default', badge: 1 },
+          },
+        },
+      });
+      console.log('[push] sent', res.successCount, 'fail', res.failureCount, payload.type, payload.chatId || payload.callId || '');
+      res.responses.forEach((r, idx) => {
+        if (r.success) return;
+        console.warn('[push] token fail', r.error?.code || r.error?.message);
+        const code = r.error?.code || '';
+        if (code.includes('registration-token-not-registered') || code.includes('invalid-registration-token')) {
+          stale.push(batch[idx]);
+        }
+      });
+    } catch (err) {
+      console.error('[push] send failed:', err.message || err);
+    }
+  }
+  await dropTokens(stale);
+}
+
+export async function notifyMessagePush(payload) {
   if (!payload || payload.contentType === 'system') return;
   const chatId = String(payload.chatId || '');
   const senderId = String(payload.senderId || '');
@@ -116,61 +215,57 @@ export async function notifyMessagePush(payload) {
   const targets = recipients.filter((id) => !muted.has(id));
   if (!targets.length) return;
 
-  const [sender, users] = await Promise.all([
-    User.findById(senderId).select('displayName').lean(),
-    User.find({ _id: { $in: targets } }).select('devices displayName').lean(),
-  ]);
+  const sender = await User.findById(senderId).select('displayName identityPublicKey identityPublicKeys').lean();
   const senderName = (sender?.displayName || '').trim();
   const isGroup = chat.type === 'group';
   const title = isGroup ? (chat.title || 'Group') : senderName || 'ZupLine';
-  const body = isGroup && senderName ? `${senderName}: New message` : 'New message';
-
-  const tokens = [];
-  for (const u of users) {
-    for (const d of u.devices || []) {
-      const t = d.pushToken?.toString();
-      if (t) tokens.push(t);
-    }
-  }
-  const unique = [...new Set(tokens)];
-  if (!unique.length) {
+  const contentType = payload.contentType || 'text';
+  const preview = clipPreview(payload.notifyPreview, contentType);
+  const tokens = await tokensForUsers(targets);
+  if (!tokens.length) {
     console.warn('[push] no tokens for', targets.length, 'recipients chat', chatId);
     return;
   }
+  const senderPub = String(sender?.identityPublicKey || (sender?.identityPublicKeys || [])[0] || '');
+  // FCM rejects data over 4 KB. A cut ciphertext cannot be decrypted, so send all or nothing.
+  const cipher = String(payload.ciphertext || '');
+  await sendData(tokens, {
+    type: 'message',
+    chatId,
+    title,
+    body: preview,
+    preview,
+    senderName: senderName || title,
+    contentType,
+    senderId,
+    senderPub,
+    cipher: cipher.length <= 2400 ? cipher : '',
+    isGroup: isGroup ? '1' : '0',
+  });
+}
 
-  try {
-    const res = await messaging.sendEachForMulticast({
-      tokens: unique,
-      notification: { title, body },
-      data: { chatId, type: 'message', title, body },
-      android: {
-        priority: 'high',
-        ttl: 86400000,
-        notification: {
-          channelId: 'zupline_messages',
-          sound: 'default',
-          defaultVibrateTimings: true,
-          notificationCount: 1,
-          visibility: 'public',
-          priority: 'high',
-        },
-      },
-      apns: { payload: { aps: { sound: 'default', badge: 1 } } },
-    });
-    console.log('[push] sent', res.successCount, 'fail', res.failureCount, 'chat', chatId);
-    const stale = [];
-    res.responses.forEach((r, i) => {
-      if (r.success) return;
-      console.warn('[push] token fail', r.error?.code || r.error?.message);
-      const code = r.error?.code || '';
-      if (code.includes('registration-token-not-registered') || code.includes('invalid-registration-token')) {
-        stale.push(unique[i]);
-      }
-    });
-    await dropTokens(stale);
-  } catch (err) {
-    console.error('[push] send failed:', err.message || err);
+export async function notifyCallPush({ userIds, callId, from, media, title, chatId }) {
+  const targets = [...new Set((userIds || []).map(String).filter((id) => id && id !== String(from)))];
+  if (!targets.length || !callId) return;
+  const tokens = await tokensForUsers(targets);
+  if (!tokens.length) {
+    console.warn('[push] no call tokens for', targets.length, 'call', callId);
+    return;
   }
+  const video = media === 'video';
+  await sendData(
+    tokens,
+    {
+      type: 'call',
+      callId: String(callId),
+      from: String(from || ''),
+      media: video ? 'video' : 'audio',
+      title: title || (video ? 'Incoming video call' : 'Incoming voice call'),
+      body: video ? 'Incoming video call' : 'Incoming voice call',
+      chatId: chatId || '',
+    },
+    { ttlMs: 45_000, channelId: 'zupline_calls' },
+  );
 }
 
 async function dropTokens(tokens) {

@@ -117,6 +117,7 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
       forwarded,
       viewOnce,
       vectorClock: clientVc,
+      notifyPreview,
     } = req.body || {};
 
     if (!ciphertext || !idempotencyKey) {
@@ -186,10 +187,15 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
     const payload = serializeMessage(doc.toObject(), req.user._id);
     dedup.set(idempotencyKey, payload);
 
+    const preview = String(notifyPreview || '')
+      .replace(/[\u0000-\u001F]+/g, ' ')
+      .trim()
+      .slice(0, 180);
     const fanout = {
       ...payload,
       participantIds: participantIds(chat),
       chatType: chat.type,
+      notifyPreview: preview,
     };
     await messageOutbox.enqueue(null, {
       aggregateType: 'message',

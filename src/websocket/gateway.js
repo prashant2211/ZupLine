@@ -5,6 +5,7 @@ import { User } from '../models/User.js';
 import { Chat } from '../models/Chat.js';
 import { Call } from '../models/Call.js';
 import { recordCallInChat } from '../services/callChatLog.js';
+import { notifyCallPush } from '../services/push/fcm.js';
 import { setRealtimeSink } from '../services/realtime.js';
 import { presenceEventForViewer } from '../services/presencePrivacy.js';
 import { WsBackpressure } from '../services/ws/backpressure.js';
@@ -149,6 +150,59 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
   // userId -> callId while ringing / in a call (busy detection)
   const activeCall = new Map();
+  const ringTimers = new Map();
+
+  function clearRingTimer(callId) {
+    const t = ringTimers.get(String(callId));
+    if (t) clearTimeout(t);
+    ringTimers.delete(String(callId));
+  }
+
+  async function replayPendingCalls(uid, ws) {
+    const pending = await Call.find({
+      status: 'ringing',
+      $or: [{ calleeId: uid }, { participantIds: uid }],
+    })
+      .sort({ startedAt: -1 })
+      .limit(5)
+      .lean();
+    for (const call of pending) {
+      if (String(call.callerId) === String(uid)) continue;
+      if (call.scope === 'group' && call.invitePayload) {
+        sendRawUrgent(ws, {
+          t: 'call.signal',
+          from: call.callerId,
+          callId: call._id,
+          kind: 'group-invite',
+          media: call.media,
+          data: call.invitePayload,
+        });
+      } else if (call.offer) {
+        sendRawUrgent(ws, {
+          t: 'call.signal',
+          from: call.callerId,
+          callId: call._id,
+          kind: 'offer',
+          media: call.media,
+          data: call.offer,
+          ice: call.iceCandidates || [],
+        });
+      }
+    }
+  }
+
+  function armRingTimeout(callId, callerId, calleeId) {
+    clearRingTimer(callId);
+    ringTimers.set(
+      String(callId),
+      setTimeout(() => {
+        finishCall(callId, 'missed').then((call) => {
+          if (!call) return;
+          sendToUser(callerId, { t: 'call.signal', from: calleeId || callerId, callId, kind: 'end' });
+        }).catch(() => {});
+      }, 45_000),
+    );
+  }
 
   function sendRawUrgent(ws, obj) {
     if (ws.readyState !== 1) return;
@@ -176,6 +230,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   }
 
   async function finishCall(callId, status) {
+    clearRingTimer(callId);
     const call = await Call.findById(callId);
     if (!call || ['ended', 'missed', 'declined', 'busy'].includes(call.status)) return call;
     call.status = status;
@@ -211,6 +266,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       const invitees = targets.filter((id) => id !== from && memberIds.includes(id)).slice(0, 12);
       const media = msg.media === 'video' ? 'video' : 'audio';
       const title = String(msg.data?.title || chat.title || 'Group');
+      const invitePayload = { ...(msg.data && typeof msg.data === 'object' ? msg.data : {}), chatId, title };
       await Call.create({
         _id: callId,
         callerId: from,
@@ -221,6 +277,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         groupTitle: title,
         media,
         status: 'ringing',
+        invitePayload,
       }).catch(() => {});
       activeCall.set(from, callId);
       const relay = {
@@ -229,20 +286,22 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         callId,
         kind,
         media,
-        data: { ...(msg.data && typeof msg.data === 'object' ? msg.data : {}), chatId, title },
+        data: invitePayload,
       };
+      const wake = [];
       for (const to of invitees) {
         if (activeCall.has(to) && activeCall.get(to) !== callId) {
           sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'busy' });
           continue;
         }
-        if (!socketsByUser.has(to)) {
-          sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'unavailable' });
-          continue;
-        }
         activeCall.set(to, callId);
         sendToUser(to, relay);
+        wake.push(to);
       }
+      armRingTimeout(callId, from, invitees[0]);
+      notifyCallPush({ userIds: wake, callId, from, media, title, chatId }).catch((err) =>
+        console.error('[ws] call push failed', err.message),
+      );
       return;
     }
 
@@ -305,6 +364,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     if (kind === 'offer') {
       const media = msg.media === 'video' ? 'video' : 'audio';
       const busy = activeCall.has(to) && activeCall.get(to) !== callId;
+      const offer = msg.data && typeof msg.data === 'object' ? msg.data : {};
       await Call.create({
         _id: callId,
         callerId: from,
@@ -312,7 +372,9 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         media,
         status: 'ringing',
         scope: 'direct',
-      }).catch(() => {});
+        offer,
+        iceCandidates: [],
+      }).catch(() => Call.updateOne({ _id: callId }, { $set: { offer, media, status: 'ringing' } }));
       Chat.findOne({
         type: 'direct',
         'participants.userId': { $all: [from, to] },
@@ -328,17 +390,32 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'busy' });
         return;
       }
-      if (!socketsByUser.has(to)) {
-        await finishCall(callId, 'missed');
-        sendToUser(from, { t: 'call.signal', from: to, callId, kind: 'unavailable' });
-        return;
-      }
       activeCall.set(from, callId);
       activeCall.set(to, callId);
       sendToUser(to, relay);
+      armRingTimeout(callId, from, to);
+      const caller = await User.findById(from).select('displayName').lean();
+      notifyCallPush({
+        userIds: [to],
+        callId,
+        from,
+        media,
+        title: (caller?.displayName || '').trim() || 'ZupLine',
+      }).catch((err) => console.error('[ws] call push failed', err.message));
+      return;
+    }
+    if (kind === 'ice') {
+      sendToUser(to, relay);
+      if (!socketsByUser.has(to) && msg.data) {
+        await Call.updateOne(
+          { _id: callId, status: 'ringing' },
+          { $push: { iceCandidates: { $each: [msg.data], $slice: -40 } } },
+        ).catch(() => {});
+      }
       return;
     }
     if (kind === 'answer') {
+      clearRingTimer(callId);
       await Call.updateOne({ _id: callId, status: 'ringing' }, { $set: { status: 'answered', answeredAt: new Date() } });
       sendToUser(to, relay);
       const others = socketsByUser.get(from);
@@ -396,6 +473,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
       sendRaw(ws, { t: 'hello', userId: uid, aimdWindow: aimd.window, delta });
       sendPresenceSnapshot(ws).catch((err) => console.error('[ws] presence snapshot failed', err.message));
+      replayPendingCalls(uid, ws).catch((err) => console.error('[ws] replay calls failed', err.message));
 
       ws.on('message', async (raw) => {
         ws._lastPacket = Date.now();

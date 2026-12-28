@@ -29,6 +29,7 @@ const userSchema = new mongoose.Schema(
     pinSalt: String,
     biometricEnabled: { type: Boolean, default: false },
     identityPublicKey: String,
+    identityPublicKeys: { type: [String], default: [] },
     signedPreKey: String,
     oneTimePreKeys: [String],
     devices: [deviceSchema],
