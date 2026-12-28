@@ -3,13 +3,13 @@ import { Router } from 'express';
 import { env } from '../config/env.js';
 import { requireAuth } from '../middleware/auth.js';
 import { rateLimitMiddleware } from '../middleware/rateLimit.js';
-import { ChatKeyRing, ChatVault, ChatVaultArchive } from '../models/ChatVault.js';
+import { ChatKeyRing, ChatKeys, ChatVault, ChatVaultArchive } from '../models/ChatVault.js';
 import { decryptAesGcm, encryptAesGcm, keyFromSecret } from '../services/encryption/cryptoService.js';
 
 /**
- * Chat keys that survive an uninstall. The phone seals them with its PIN and a random
- * share. This server never receives the PIN, and hands the share back only after a
- * correct PIN proof, with a limit on wrong tries.
+ * Chat keys that survive an uninstall. `/keys` gives them back to whoever is logged in to
+ * the account, so login is what protects them. The other routes are the older PIN-sealed
+ * copy, kept so accounts that only have that one can still be opened.
  */
 const FREE_TRIES = 5;
 const FIRST_LOCK_MS = 15 * 60_000;
@@ -17,6 +17,7 @@ const MAX_LOCK_MS = 24 * 3_600_000;
 const MAX_RESETS_PER_DAY = 3;
 
 const secretKey = env.keyVaultSecret.length >= 32 ? keyFromSecret(env.keyVaultSecret, 'zupline-chat-vault-v1') : null;
+const keysKey = secretKey ? keyFromSecret(env.keyVaultSecret, 'zupline-chat-keys-v2') : null;
 const mac = (label, value) => crypto.createHmac('sha256', secretKey).update(`${label}:${value}`).digest('hex');
 const secretId = secretKey ? mac('id', '').slice(0, 16) : '';
 
@@ -33,6 +34,40 @@ router.use((_req, res, next) => {
   if (!secretKey) return res.status(503).json({ error: 'Chat key storage is not set up on the server yet' });
   return next();
 });
+
+router.get('/keys', handle(async (req, res) => {
+  const _id = String(req.user._id);
+  const row = await ChatKeys.findById(_id).lean();
+  if (!row) return res.json({ exists: false, oldPin: Boolean(await ChatVault.exists({ _id })) });
+  const { userId, priv, master } = JSON.parse(decryptAesGcm(row.sealed, keysKey).toString('utf8'));
+  if (userId !== _id) throw new Error('Chat keys belong to another account');
+  return res.json({ exists: true, publicKey: row.publicKey, priv, master });
+}));
+
+/** The first copy wins and is never replaced, so a phone cannot lock out older messages. */
+router.put('/keys', handle(async (req, res) => {
+  const { publicKey, priv, master, reset } = req.body || {};
+  if (![publicKey, priv, master].every((v) => isText(v, 256))) {
+    return res.status(400).json({ error: 'Invalid chat key data' });
+  }
+  const _id = String(req.user._id);
+  const saved = await ChatKeys.findById(_id).lean();
+  if (saved) return res.status(saved.publicKey === publicKey ? 200 : 409).json({ ok: saved.publicKey === publicKey });
+
+  const old = await ChatVault.findById(_id).lean();
+  if (old && reset !== true) {
+    const owner = crypto.createHash('sha256').update(Buffer.from(master, 'base64')).update('zupline/vault/owner/v1').digest('base64');
+    if (!sameHex(old.ownerHash, mac('owner', owner))) return res.status(409).json({ error: 'Older chat keys exist', oldPin: true });
+  }
+  const sealed = encryptAesGcm(JSON.stringify({ userId: _id, priv, master }), keysKey);
+  try {
+    await ChatKeys.create({ _id, publicKey, sealed });
+  } catch (err) {
+    if (err?.code !== 11000) throw err;
+    return res.status(409).json({ error: 'Chat keys were just saved by another phone' });
+  }
+  return res.status(201).json({ ok: true });
+}));
 
 router.get('/', handle(async (req, res) => {
   const v = await ChatVault.findById(String(req.user._id)).lean();

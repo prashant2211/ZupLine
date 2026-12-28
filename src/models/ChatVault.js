@@ -34,6 +34,13 @@ const ringSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+/** The account's chat keys, encrypted with KEY_VAULT_SECRET. Given back after login, no PIN. */
+const keysSchema = new mongoose.Schema(
+  { _id: String, publicKey: { type: String, required: true }, sealed: { type: String, required: true } },
+  { timestamps: true },
+);
+
+export const ChatKeys = mongoose.model('ChatKeys', keysSchema);
 export const ChatVault = mongoose.model('ChatVault', vaultSchema);
 export const ChatVaultArchive = mongoose.model('ChatVaultArchive', archiveSchema);
 export const ChatKeyRing = mongoose.model('ChatKeyRing', ringSchema);

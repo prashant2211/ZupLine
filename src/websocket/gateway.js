@@ -213,10 +213,47 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     }
   }
 
+  // Call signals wait here until the phone says it got them. A phone that changed network
+  // looks connected for a while, and "answered" or "ended" must not vanish with that socket.
+  const KEEP_SIGNAL_MS = 45_000;
+  const unconfirmed = new Map(); // userId -> Map<mid, { event, at }>
+  const confirmsUntil = new Map(); // userId -> time until which signals are worth keeping
+  const seenSignals = new Map(); // sid -> time, so a repeated signal is handled once
+  const endedCalls = new Map(); // callId -> { at, group }
+  let nextMid = Date.now();
+
+  function keepUntilConfirmed(uid, event) {
+    const set = socketsByUser.get(uid);
+    const live = set && [...set].some((s) => s._confirms);
+    if (!live && !((confirmsUntil.get(uid) || 0) > Date.now())) return event;
+    const kept = { ...event, mid: String(nextMid++) };
+    if (!unconfirmed.has(uid)) unconfirmed.set(uid, new Map());
+    unconfirmed.get(uid).set(kept.mid, { event: kept, at: Date.now() });
+    return kept;
+  }
+
+  function resendUnconfirmed(uid, ws) {
+    for (const { event, at } of unconfirmed.get(uid)?.values() || []) {
+      if (Date.now() - at < KEEP_SIGNAL_MS) sendRawUrgent(ws, event);
+    }
+  }
+
+  setInterval(() => {
+    const old = Date.now() - KEEP_SIGNAL_MS;
+    for (const [uid, box] of unconfirmed) {
+      for (const [mid, { at }] of box) if (at < old) box.delete(mid);
+      if (!box.size) unconfirmed.delete(uid);
+    }
+    for (const [uid, until] of confirmsUntil) if (until < Date.now()) confirmsUntil.delete(uid);
+    for (const [sid, at] of seenSignals) if (at < old - 60_000) seenSignals.delete(sid);
+    for (const [id, { at }] of endedCalls) if (at < Date.now() - 600_000) endedCalls.delete(id);
+  }, 15_000).unref?.();
+
   function sendToUser(userId, event) {
+    const urgent = event?.t === 'call.signal';
+    if (urgent) event = keepUntilConfirmed(String(userId), event);
     const set = socketsByUser.get(String(userId));
     if (!set) return false;
-    const urgent = event?.t === 'call.signal';
     for (const s of set) {
       if (urgent) sendRawUrgent(s, event);
       else sendRaw(s, event);
@@ -231,7 +268,9 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
   async function finishCall(callId, status) {
     clearRingTimer(callId);
+    endedCalls.set(String(callId), { at: Date.now(), group: false });
     const call = await Call.findById(callId);
+    if (call?.scope === 'group') endedCalls.set(String(callId), { at: Date.now(), group: true });
     if (!call || ['ended', 'missed', 'declined', 'busy'].includes(call.status)) return call;
     call.status = status;
     call.endedAt = new Date();
@@ -255,6 +294,12 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
   function queueCallSignal(ws, msg) {
     const id = String(msg.callId || '');
+    if (msg.sid) {
+      const sid = `${ws.userId}:${msg.sid}`;
+      sendRawUrgent(ws, { t: 'call.ack', sid: msg.sid });
+      if (seenSignals.has(sid)) return;
+      seenSignals.set(sid, Date.now());
+    }
     const next = (callQueues.get(id) || Promise.resolve())
       .then(() => handleCallSignal(ws, msg))
       .catch((err) => console.error('[ws] call signal failed', err.message))
@@ -270,6 +315,14 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     const kind = String(msg.kind || '');
     const targets = signalTargets(msg);
     if (!callId || !kind) return;
+
+    // Still talking about a call that is over: this phone missed the hang-up.
+    const over = endedCalls.get(callId);
+    if (over && !['end', 'reject', 'busy', 'group-end', 'group-leave', 'group-reject'].includes(kind)) {
+      const peer = targets[0] || from;
+      sendToUser(from, { t: 'call.signal', from: peer, callId, kind: over.group ? 'group-end' : 'end' });
+      return;
+    }
 
     if (kind === 'group-invite') {
       const chatId = String(msg.chatId || msg.data?.chatId || '');
@@ -437,6 +490,11 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       }
       return;
     }
+    if (kind === 'accepted') {
+      clearRingTimer(callId);
+      sendToUser(to, relay);
+      return;
+    }
     if (kind === 'answer') {
       clearRingTimer(callId);
       sendToUser(to, relay);
@@ -482,6 +540,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       const uid = String(user._id);
       ws.userId = uid;
       ws._supportsZstd = url.searchParams.get('zstd') === '1';
+      ws._confirms = url.searchParams.get('confirm') === '1';
       ws._queue = [];
       ws._lastPacket = Date.now();
       backpressure.track(ws);
@@ -499,7 +558,8 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       const delta = computeDelta(prev, next);
       lastState.set(uid, next);
 
-      sendRaw(ws, { t: 'hello', userId: uid, aimdWindow: aimd.window, delta });
+      sendRaw(ws, { t: 'hello', callAck: true, userId: uid, aimdWindow: aimd.window, delta });
+      if (ws._confirms) resendUnconfirmed(uid, ws);
       sendPresenceSnapshot(ws).catch((err) => console.error('[ws] presence snapshot failed', err.message));
       replayPendingCalls(uid, ws).catch((err) => console.error('[ws] replay calls failed', err.message));
 
@@ -524,6 +584,10 @@ export function createWsGateway(server, { onPublishReady } = {}) {
           }
           return;
         }
+        if (msg.t === 'call.got') {
+          unconfirmed.get(uid)?.delete(String(msg.mid));
+          return;
+        }
         if (msg.t === 'typing') {
           broadcastToUsers(msg.to || [], {
             t: 'typing',
@@ -541,6 +605,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
       ws.on('close', async () => {
         backpressure.untrack(ws);
+        if (ws._confirms) confirmsUntil.set(String(ws.userId), Date.now() + KEEP_SIGNAL_MS);
         const set = socketsByUser.get(String(ws.userId));
         if (set) {
           set.delete(ws);
