@@ -5,7 +5,7 @@ import { User } from '../models/User.js';
 import { Chat } from '../models/Chat.js';
 import { Call } from '../models/Call.js';
 import { recordCallInChat } from '../services/callChatLog.js';
-import { notifyCallPush } from '../services/push/fcm.js';
+import { notifyCallPush, notifyCallEndPush } from '../services/push/fcm.js';
 import { setRealtimeSink } from '../services/realtime.js';
 import { presenceEventForViewer } from '../services/presencePrivacy.js';
 import { WsBackpressure } from '../services/ws/backpressure.js';
@@ -234,6 +234,8 @@ export function createWsGateway(server, { onPublishReady } = {}) {
 
   function resendUnconfirmed(uid, ws) {
     for (const { event, at } of unconfirmed.get(uid)?.values() || []) {
+      // A phone that comes back must not start ringing for a call that is already over.
+      if (['offer', 'group-invite'].includes(event.kind) && endedCalls.has(String(event.callId))) continue;
       if (Date.now() - at < KEEP_SIGNAL_MS) sendRawUrgent(ws, event);
     }
   }
@@ -266,18 +268,24 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     return [...new Set(ids)];
   }
 
+  function pushCallEnd(callId, userIds) {
+    notifyCallEndPush({ userIds, callId }).catch((err) => console.error('[ws] call end push failed', err.message));
+  }
+
   async function finishCall(callId, status) {
     clearRingTimer(callId);
     endedCalls.set(String(callId), { at: Date.now(), group: false });
     const call = await Call.findById(callId);
     if (call?.scope === 'group') endedCalls.set(String(callId), { at: Date.now(), group: true });
     if (!call || ['ended', 'missed', 'declined', 'busy'].includes(call.status)) return call;
+    const wasRinging = call.status === 'ringing';
     call.status = status;
     call.endedAt = new Date();
     await call.save();
     for (const uid of callOccupants(call)) {
       if (activeCall.get(uid) === callId) activeCall.delete(uid);
     }
+    if (wasRinging) pushCallEnd(callId, callOccupants(call).filter((uid) => uid !== String(call.callerId)));
     recordCallInChat(call).catch((err) => console.error('[ws] call chat log failed', err.message));
     return call;
   }
@@ -501,6 +509,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       await Call.updateOne({ _id: callId, status: 'ringing' }, { $set: { status: 'answered', answeredAt: new Date() } });
       const others = socketsByUser.get(from);
       if (others) for (const s of others) if (s !== ws) sendRaw(s, { t: 'call.signal', from: to, callId, kind: 'handled' });
+      pushCallEnd(callId, [from]);
       return;
     }
     if (kind === 'reject') {

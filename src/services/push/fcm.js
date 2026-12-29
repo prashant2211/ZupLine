@@ -258,7 +258,8 @@ export async function notifyCallPush({ userIds, callId, from, media, title, chat
     {
       type: 'call',
       callId: String(callId),
-      from: String(from || ''),
+      // Not "from": Firebase reserves that name and refuses the whole push.
+      callerId: String(from || ''),
       media: video ? 'video' : 'audio',
       title: title || (video ? 'Incoming video call' : 'Incoming voice call'),
       body: video ? 'Incoming video call' : 'Incoming voice call',
@@ -266,6 +267,13 @@ export async function notifyCallPush({ userIds, callId, from, media, title, chat
     },
     { ttlMs: 45_000, channelId: 'zupline_calls' },
   );
+}
+
+/** Stops a closed phone ringing once the call is over or was answered on another device. */
+export async function notifyCallEndPush({ userIds, callId }) {
+  const targets = [...new Set((userIds || []).map(String).filter(Boolean))];
+  if (!targets.length || !callId) return;
+  await sendData(await tokensForUsers(targets), { type: 'call_end', callId: String(callId) }, { ttlMs: 60_000 });
 }
 
 async function dropTokens(tokens) {
