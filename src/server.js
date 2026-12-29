@@ -15,6 +15,8 @@ import callRoutes from './routes/calls.js';
 import maskRoutes from './routes/mask.js';
 import vaultRoutes, { isVaultReady } from './routes/vault.js';
 import hiddenRoutes from './routes/hidden.js';
+import socialRoutes from './routes/social.js';
+import { resumeWork } from './services/social/posts.js';
 import { loadHidden, isHiddenReady } from './services/hidden.js';
 import { createWsGateway } from './websocket/gateway.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
@@ -53,6 +55,7 @@ app.get('/health', (_req, res) => {
     turn: hasCustomTurn(),
     vault: isVaultReady(),
     hidden: isHiddenReady(),
+    social: true,
   });
 });
 
@@ -66,6 +69,7 @@ app.use('/api/calls', callRoutes);
 app.use('/api/mask', maskRoutes);
 app.use('/api/vault', vaultRoutes);
 app.use('/api/hidden', hiddenRoutes);
+app.use('/api/social', socialRoutes);
 
 app.use(rateLimitMiddleware);
 app.use((err, _req, res, _next) => {
@@ -110,6 +114,7 @@ async function main() {
   });
 
   void publish;
+  resumeWork().catch((err) => console.error('[social] resume failed', err.message));
 
   server.listen(env.port, '0.0.0.0', () => {
     console.log(`[lets-talk] listening on 0.0.0.0:${env.port}`);

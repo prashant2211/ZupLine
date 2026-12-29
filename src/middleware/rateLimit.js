@@ -1,17 +1,15 @@
 import { HybridRateLimiter, AimdController } from '../services/rateLimit/tokenBucket.js';
 import { env } from '../config/env.js';
 
-const limiter = new HybridRateLimiter({
-  bucket: {
-    capacity: env.rateLimit.capacity,
-    refillPerSec: env.rateLimit.refillPerSec,
-  },
-  sliding: { windowMs: 60_000, maxEvents: 180 },
-});
+const limiterFor = (maxEvents) =>
+  new HybridRateLimiter({
+    bucket: { capacity: env.rateLimit.capacity, refillPerSec: env.rateLimit.refillPerSec },
+    sliding: { windowMs: 60_000, maxEvents },
+  });
 
 export const aimd = new AimdController({ min: 1, max: 64, initial: 8 });
 
-export function rateLimitMiddleware(req, res, next) {
+const limitWith = (limiter) => (req, res, next) => {
   const key = req.user?._id || req.ip || 'anon';
   if (!limiter.allow(key)) {
     aimd.onCongestion();
@@ -22,4 +20,9 @@ export function rateLimitMiddleware(req, res, next) {
   aimd.onSuccess();
   res.setHeader('X-AIMD-Window', String(aimd.window));
   next();
-}
+};
+
+export const rateLimitMiddleware = limitWith(limiterFor(180));
+
+/** Counted apart, so scrolling a feed can never hold up someone's messages. */
+export const socialRateLimit = limitWith(limiterFor(300));

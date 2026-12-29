@@ -39,6 +39,8 @@ export const env = {
   serverNodeId: Number(process.env.SERVER_NODE_ID || 1),
   datacenterId: Number(process.env.DATACENTER_ID || 1),
   dedupWindowMs: Number(process.env.DEDUP_WINDOW_MS || 120_000),
+  /** Phone numbers with country code, comma separated, that may review Social reports. */
+  socialReviewers: (process.env.SOCIAL_REVIEWERS || '').split(',').map((n) => n.replace(/\D/g, '')).filter(Boolean),
   rateLimit: {
     capacity: Number(process.env.RATE_LIMIT_CAPACITY || 100),
     refillPerSec: Number(process.env.RATE_LIMIT_REFILL_PER_SEC || 20),

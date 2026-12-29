@@ -51,6 +51,8 @@ export const isHidden = (userId, chatId) => Boolean(byUser.get(String(userId))?.
 
 export const hiddenChatIds = (userId) => [...(byUser.get(String(userId))?.keys() || [])];
 
+export const hiddenPeerIds = (userId) => [...(byUser.get(String(userId))?.values() || [])].map((h) => h.peerId);
+
 export function hidesPeer(userId, peerId) {
   for (const h of byUser.get(String(userId))?.values() || []) if (h.peerId === String(peerId)) return true;
   return false;

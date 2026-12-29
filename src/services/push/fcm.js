@@ -282,6 +282,11 @@ async function pushCall({ targets, callId, from, media, title, chatId, extra = {
   );
 }
 
+/** Likes, comments and follows. Carries no post content, only who did what. */
+export async function notifySocialPush(userId, { title, body }) {
+  await sendData(await tokensForUsers([String(userId)]), { type: 'social', title, body }, { channelId: 'zupline_social' });
+}
+
 /** Stops a closed phone ringing once the call is over or was answered on another device. */
 export async function notifyCallEndPush({ userIds, callId }) {
   const targets = [...new Set((userIds || []).map(String).filter(Boolean))];

@@ -20,6 +20,13 @@ const upload = multer({
 const router = Router();
 router.use(requireAuth);
 
+/** Social media is not encrypted by the phone, so it may only be opened through a visible post. */
+router.use((req, res, next) => {
+  const key = String(req.body?.key || req.query?.key || '');
+  if (/^\/*social\//i.test(key)) return res.status(404).json({ error: 'Not found' });
+  return next();
+});
+
 async function catalogMedia({ key, id, folder, contentType, userId, size }) {
   try {
     await Media.findOneAndUpdate(

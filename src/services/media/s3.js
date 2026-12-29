@@ -295,4 +295,4 @@ export async function streamMediaToResponse(key, res) {
   }
 }
 
-export { FOLDERS, PART_SIZE };
+export { FOLDERS, PART_SIZE, s3 };
