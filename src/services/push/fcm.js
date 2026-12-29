@@ -5,6 +5,7 @@ import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getMessaging } from 'firebase-admin/messaging';
 import { User } from '../../models/User.js';
 import { Chat } from '../../models/Chat.js';
+import { hidesPeer, isHidden, PRIVATE_CALL_NAME } from '../hidden.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -212,7 +213,7 @@ export async function notifyMessagePush(payload) {
       .filter((p) => p.mutedUntil && new Date(p.mutedUntil) > new Date())
       .map((p) => String(p.userId)),
   );
-  const targets = recipients.filter((id) => !muted.has(id));
+  const targets = recipients.filter((id) => !muted.has(id) && !isHidden(id, chatId));
   if (!targets.length) return;
 
   const sender = await User.findById(senderId).select('displayName identityPublicKey identityPublicKeys').lean();
@@ -245,8 +246,19 @@ export async function notifyMessagePush(payload) {
 }
 
 export async function notifyCallPush({ userIds, callId, from, media, title, chatId }) {
-  const targets = [...new Set((userIds || []).map(String).filter((id) => id && id !== String(from)))];
-  if (!targets.length || !callId) return;
+  const all = [...new Set((userIds || []).map(String).filter((id) => id && id !== String(from)))];
+  if (!all.length || !callId) return;
+  // A group call shows the group, not the person, so only direct calls are private.
+  const secret = chatId ? [] : all.filter((id) => hidesPeer(id, from));
+  const send = (targets, name, extra) => pushCall({ targets, callId, from, media, title: name, chatId, extra });
+  await Promise.all([
+    send(all.filter((id) => !secret.includes(id)), title),
+    send(secret, PRIVATE_CALL_NAME, { private: '1' }),
+  ]);
+}
+
+async function pushCall({ targets, callId, from, media, title, chatId, extra = {} }) {
+  if (!targets.length) return;
   const tokens = await tokensForUsers(targets);
   if (!tokens.length) {
     console.warn('[push] no call tokens for', targets.length, 'call', callId);
@@ -264,6 +276,7 @@ export async function notifyCallPush({ userIds, callId, from, media, title, chat
       title: title || (video ? 'Incoming video call' : 'Incoming voice call'),
       body: video ? 'Incoming video call' : 'Incoming voice call',
       chatId: chatId || '',
+      ...extra,
     },
     { ttlMs: 45_000, channelId: 'zupline_calls' },
   );

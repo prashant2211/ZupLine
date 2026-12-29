@@ -10,11 +10,12 @@ import { DeduplicationWindow } from '../services/storage/dedup.js';
 import { VectorClock, LamportClock } from '../services/clocks/vectorClock.js';
 import { keyedPartition } from '../services/hashing/consistentHash.js';
 import { TransactionalOutbox } from '../services/outbox/transactionalOutbox.js';
-import { emitToUsers } from '../services/realtime.js';
+import { emitToUsers, isUserOnline } from '../services/realtime.js';
 import { deleteMedia } from '../services/media/s3.js';
 import { Media } from '../models/Media.js';
 import { wipeMessageDoc, stripChatPreview, stillNeeded } from '../services/media/purge.js';
-import { mergeReceipt, rollupReceipts } from '../services/receipts.js';
+import { applyChatReceipts, mergeReceipt, rollupReceipts } from '../services/receipts.js';
+import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { notifyMessagePush } from '../services/push/fcm.js';
 
 const router = Router();
@@ -25,6 +26,29 @@ export const messageOutbox = new TransactionalOutbox({ OutboxModel: Outbox });
 const MAX_PREVIEW_CIPHER = 4096;
 
 router.use(requireAuth);
+
+/** A locked hidden chat looks like one that was never used. Sending still works, as it would there. */
+router.use('/:chatId', (req, res, next) => {
+  if (!isLocked(req, req.params.chatId)) return next();
+  if (req.path === '/') return req.method === 'GET' ? res.json({ messages: [], nextBefore: null }) : next();
+  if (req.path === '/missing') return res.json({ missing: [] });
+  return res.status(404).json({ error: 'Message not found' });
+});
+
+/** Phones are not told about a message in a chat they hide, so the server confirms delivery. */
+function confirmForHiders(chat, senderId) {
+  for (const uid of participantIds(chat)) {
+    if (uid === senderId || !isHidden(uid, chat._id) || !isUserOnline(uid)) continue;
+    setTimeout(async () => {
+      try {
+        if (!(await applyChatReceipts(Message, chat, uid, { read: false }))) return;
+        emitToUsers(participantIds(chat), { t: 'chat.receipts', chatId: chat._id, status: 'delivered', by: uid, at: new Date() });
+      } catch (err) {
+        console.error('[messages] delivery for hidden chat failed', err.message);
+      }
+    }, 800);
+  }
+}
 
 async function assertChatMember(chatId, userId) {
   const chat = await Chat.findById(chatId);
@@ -71,7 +95,7 @@ const participantIds = (chat) => chat.participants.map((p) => p.userId);
 
 router.get('/starred', rateLimitMiddleware, async (req, res) => {
   const me = req.user._id;
-  const messages = await Message.find({ starredBy: me, deletedFor: { $ne: me }, deletedForEveryone: { $ne: true } })
+  const messages = await Message.find({ starredBy: me, chatId: { $nin: hiddenChatIds(me) }, deletedFor: { $ne: me }, deletedForEveryone: { $ne: true } })
     .sort({ createdAt: -1 })
     .limit(200)
     .lean();
@@ -205,6 +229,7 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
       sagaId: `msg-${doc._id}`,
     });
     notifyMessagePush(fanout).catch((err) => console.error('[push]', err.message || err));
+    confirmForHiders(chat, req.user._id);
 
     return res.status(201).json({ message: payload, duplicate: false });
   } catch (err) {

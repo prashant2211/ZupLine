@@ -7,6 +7,7 @@ import { getSnowflake } from '../services/ids/snowflake.js';
 import { env } from '../config/env.js';
 import { keyedPartition } from '../services/hashing/consistentHash.js';
 import { emitToUsers } from '../services/realtime.js';
+import { hidesPeer } from '../services/hidden.js';
 import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
 
 const router = Router();
@@ -42,6 +43,7 @@ router.get('/', rateLimitMiddleware, async (req, res) => {
 
   const byUser = new Map();
   for (const s of statuses) {
+    if (hidesPeer(me, s.userId)) continue;
     if (!byUser.has(s.userId)) byUser.set(s.userId, []);
     byUser.get(s.userId).push(itemFor(s, me));
   }
@@ -111,7 +113,7 @@ router.get('/:id/viewers', rateLimitMiddleware, async (req, res) => {
       .slice()
       .reverse()
       .map((v) => ({ user: publicUser(map.get(v.userId), req.user), viewedAt: v.viewedAt }))
-      .filter((v) => v.user),
+      .filter((v) => v.user && !hidesPeer(req.user._id, v.user.id)),
   });
 });
 

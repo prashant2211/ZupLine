@@ -11,6 +11,7 @@ import { LamportClock } from '../services/clocks/vectorClock.js';
 import { emitToUsers } from '../services/realtime.js';
 import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
 import { purgeOrphansInChat } from '../services/media/purge.js';
+import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { applyChatReceipts } from '../services/receipts.js';
 
 const router = Router();
@@ -128,22 +129,46 @@ async function announce(chat, extraUserIds = []) {
   emitToUsers([...participantIds(chat), ...extraUserIds], { t: 'chat.updated', chatId: chat._id });
 }
 
+/** What a locked hidden chat looks like from outside: the same as a chat that was never used. */
+function asUnused(chat) {
+  const c = chat.toObject ? chat.toObject() : { ...chat };
+  for (const k of ['lastMessagePreviewCipher', 'lastMessageId', 'lastMessageType', 'lastMessageSenderId']) delete c[k];
+  c.lastMessageAt = new Date();
+  c.participants = c.participants.map(({ userId, role, joinedAt }) => ({ userId, role, joinedAt }));
+  return c;
+}
+
 router.use(requireAuth);
 
+router.use('/:chatId', (req, res, next) => {
+  if (!isLocked(req, req.params.chatId)) return next();
+  if (req.method === 'GET') return next();
+  // Nothing about it may change while it is locked.
+  return res.json({ ok: true, updated: 0 });
+});
+
 router.get('/', rateLimitMiddleware, async (req, res) => {
+  const hidden = new Set(hiddenChatIds(req.user._id));
+  return res.json({ chats: await listChats(req, (c) => !hidden.has(String(c._id))) });
+});
+
+/** My chats that `pick` accepts. Messages in the others still count as delivered. */
+export async function listChats(req, pick) {
   const me = req.user._id;
   const chats = await Chat.find({ 'participants.userId': me }).sort({ lastMessageAt: -1 }).limit(300).lean();
-  const visible = chats.filter((c) => visibleTo(c, me));
+  const reached = chats.filter((c) => visibleTo(c, me));
+  const visible = reached.filter(pick);
+  const reachedIds = reached.map((c) => c._id);
   const chatIds = visible.map((c) => c._id);
 
   // Fetching the chat list means this device has received everything pending.
-  const pendingChats = chatIds.length
-    ? await Message.distinct('chatId', { chatId: { $in: chatIds }, senderId: { $ne: me }, status: 'sent' })
+  const pendingChats = reachedIds.length
+    ? await Message.distinct('chatId', { chatId: { $in: reachedIds }, senderId: { $ne: me }, status: 'sent' })
     : [];
   if (pendingChats.length) {
     const at = new Date();
     for (const cid of pendingChats) {
-      const c = visible.find((x) => x._id === cid);
+      const c = reached.find((x) => x._id === cid);
       if (!c) continue;
       const n = await applyChatReceipts(Message, c, me, { read: false });
       if (n) emitToUsers(participantIds(c), { t: 'chat.receipts', chatId: cid, status: 'delivered', by: me, at });
@@ -180,20 +205,18 @@ router.get('/', rateLimitMiddleware, async (req, res) => {
 
   const users = await loadUsers(visible.flatMap((c) => participantIds(c)));
 
-  return res.json({
-    chats: visible.map((c) => {
-      const last = lastById.get(c.lastMessageId);
-      const s = serializeChat(c, me, {
-        users,
-        viewer: req.user,
-        unread: unreadByChat.get(c._id) || 0,
-        lastStatus: last?.status || null,
-      });
-      if (last?.deletedForEveryone) s.lastMessageType = 'deleted';
-      return s;
-    }),
+  return visible.map((c) => {
+    const last = lastById.get(c.lastMessageId);
+    const s = serializeChat(c, me, {
+      users,
+      viewer: req.user,
+      unread: unreadByChat.get(c._id) || 0,
+      lastStatus: last?.status || null,
+    });
+    if (last?.deletedForEveryone) s.lastMessageType = 'deleted';
+    return s;
   });
-});
+}
 
 router.post('/direct', rateLimitMiddleware, async (req, res) => {
   try {
@@ -218,6 +241,10 @@ router.post('/direct', rateLimitMiddleware, async (req, res) => {
       $expr: { $eq: [{ $size: '$participants' }, 2] },
     });
     let existing = true;
+    if (chat && isHidden(me, chat._id)) {
+      const users = await loadUsers(participantIds(chat));
+      return res.status(201).json({ chat: serializeChat(asUnused(chat), me, { users, viewer: req.user }), existing: false });
+    }
     if (chat) {
       const p = myPart(chat, me);
       if (p?.hidden) {
@@ -336,7 +363,8 @@ router.get('/:chatId', rateLimitMiddleware, async (req, res) => {
   const chat = await memberChat(req, res);
   if (!chat) return;
   const users = await loadUsers(participantIds(chat));
-  return res.json({ chat: serializeChat(chat.toObject(), req.user._id, { users, viewer: req.user }) });
+  const view = isLocked(req, chat._id) ? asUnused(chat) : chat.toObject();
+  return res.json({ chat: serializeChat(view, req.user._id, { users, viewer: req.user }) });
 });
 
 /** Per-member preferences: pin, mute, archive, mark unread. */

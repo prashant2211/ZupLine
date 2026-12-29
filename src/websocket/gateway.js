@@ -6,6 +6,7 @@ import { Chat } from '../models/Chat.js';
 import { Call } from '../models/Call.js';
 import { recordCallInChat } from '../services/callChatLog.js';
 import { notifyCallPush, notifyCallEndPush } from '../services/push/fcm.js';
+import { hidesPeer, mayReceive, privateOffer } from '../services/hidden.js';
 import { setRealtimeSink } from '../services/realtime.js';
 import { presenceEventForViewer } from '../services/presencePrivacy.js';
 import { WsBackpressure } from '../services/ws/backpressure.js';
@@ -89,7 +90,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         if (i++ % batch === 0) {
           setImmediate(() => {});
         }
-        sendRaw(ws, event);
+        if (mayReceive(uid, ws._hiddenToken, event)) sendRaw(ws, event);
       }
     }
   }
@@ -144,7 +145,8 @@ export function createWsGateway(server, { onPublishReady } = {}) {
     for (const peer of peers) {
       const live = socketsByUser.has(String(peer._id));
       const payload = presenceEventForViewer(peer, me, live, peer.lastSeenAt);
-      sendRaw(ws, { t: 'presence', userId: String(peer._id), ...payload });
+      const event = { t: 'presence', userId: String(peer._id), ...payload };
+      if (mayReceive(uid, ws._hiddenToken, event)) sendRaw(ws, event);
     }
   }
 
@@ -184,7 +186,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
           callId: call._id,
           kind: 'offer',
           media: call.media,
-          data: call.offer,
+          data: hidesPeer(uid, call.callerId) ? privateOffer(call.callerId, call.offer) : call.offer,
           ice: call.iceCandidates || [],
         });
       }
@@ -475,7 +477,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       }
       activeCall.set(from, callId);
       activeCall.set(to, callId);
-      sendToUser(to, relay);
+      sendToUser(to, hidesPeer(to, from) ? { ...relay, data: privateOffer(from, offer) } : relay);
       armRingTimeout(callId, from, to);
       const caller = await User.findById(from).select('displayName').lean();
       notifyCallPush({
@@ -611,6 +613,11 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         }
         if (msg.t === 'call.got') {
           unconfirmed.get(uid)?.delete(String(msg.mid));
+          return;
+        }
+        if (msg.t === 'hidden.open' || msg.t === 'hidden.close') {
+          ws._hiddenToken = msg.t === 'hidden.open' ? String(msg.token || '') : null;
+          if (ws._hiddenToken) sendPresenceSnapshot(ws).catch(() => {});
           return;
         }
         if (msg.t === 'typing') {

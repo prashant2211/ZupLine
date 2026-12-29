@@ -28,6 +28,13 @@ export const env = {
   },
   /** Protects saved chat keys. Losing or changing it makes every saved vault unopenable. */
   keyVaultSecret: (process.env.KEY_VAULT_SECRET || '').trim(),
+  /** Real SMS codes. Off until SMS_LIVE=true and the Fast2SMS key are both set. */
+  sms: {
+    live: process.env.SMS_LIVE === 'true' && Boolean((process.env.FAST2SMS_API_KEY || '').trim()),
+    apiKey: (process.env.FAST2SMS_API_KEY || '').trim(),
+    senderId: (process.env.FAST2SMS_SENDER_ID || '').trim(),
+    templateId: (process.env.FAST2SMS_TEMPLATE_ID || '').trim(),
+  },
   otpDevMode: process.env.OTP_DEV_MODE !== 'false',
   serverNodeId: Number(process.env.SERVER_NODE_ID || 1),
   datacenterId: Number(process.env.DATACENTER_ID || 1),

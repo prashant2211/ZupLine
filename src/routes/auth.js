@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { Otp } from '../models/Otp.js';
 import { User } from '../models/User.js';
 import { env } from '../config/env.js';
-import { randomOtp, sha256, hashPin, verifyPin } from '../services/encryption/cryptoService.js';
+import { hashPin, verifyPin } from '../services/encryption/cryptoService.js';
+import { isSmsLive, requestOtp, verifyOtp } from '../services/otp/otp.js';
 import { getSnowflake } from '../services/ids/snowflake.js';
 import { keyedPartition } from '../services/hashing/consistentHash.js';
 import { signToken, requireAuth } from '../middleware/auth.js';
@@ -94,7 +94,8 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
  */
 router.post('/dev-login', rateLimitMiddleware, async (req, res) => {
   try {
-    if (!env.otpDevMode) {
+    // Login without a code ends by itself once real SMS is on.
+    if (!env.otpDevMode || isSmsLive()) {
       return res.status(403).json({ error: 'Dev login disabled' });
     }
     const { phone, countryCode, deviceId, platform, identityPublicKey } = req.body || {};
@@ -126,22 +127,9 @@ router.post('/otp/request', rateLimitMiddleware, async (req, res) => {
     if (!phone || !countryCode) {
       return res.status(400).json({ error: 'phone and countryCode required' });
     }
-    const normalized = String(phone).replace(/\D/g, '');
-    const code = randomOtp(6);
-    const expiresAt = new Date(Date.now() + 5 * 60_000);
-    await Otp.deleteMany({ phone: normalized, countryCode });
-    await Otp.create({
-      phone: normalized,
-      countryCode: String(countryCode),
-      codeHash: sha256(code),
-      expiresAt,
-    });
-
-    const payload = { ok: true, expiresInSec: 300 };
-    if (env.otpDevMode) payload.devOtp = code; // SMS gateway placeholder
-    return res.json(payload);
+    return res.json({ ok: true, ...(await requestOtp({ phone, countryCode })) });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -152,17 +140,7 @@ router.post('/otp/verify', rateLimitMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'phone, countryCode, otp required' });
     }
     const normalized = String(phone).replace(/\D/g, '');
-    const record = await Otp.findOne({ phone: normalized, countryCode: String(countryCode) });
-    if (!record || record.expiresAt < new Date()) {
-      return res.status(400).json({ error: 'OTP expired' });
-    }
-    if (record.attempts >= 5) return res.status(429).json({ error: 'Too many attempts' });
-    if (record.codeHash !== sha256(String(otp))) {
-      record.attempts += 1;
-      await record.save();
-      return res.status(400).json({ error: 'Invalid OTP' });
-    }
-    await Otp.deleteMany({ phone: normalized, countryCode: String(countryCode) });
+    await verifyOtp({ phone: normalized, countryCode, otp });
 
     const session = await issueSession({
       phone: normalized,
@@ -173,7 +151,7 @@ router.post('/otp/verify', rateLimitMiddleware, async (req, res) => {
     });
     return res.json(session);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(err.status || 500).json({ error: err.message });
   }
 });
 

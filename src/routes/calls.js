@@ -4,6 +4,7 @@ import { User } from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
 import { rateLimitMiddleware } from '../middleware/rateLimit.js';
 import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
+import { hidesPeer, privateOffer } from '../services/hidden.js';
 import { iceServers } from '../services/calls/ice.js';
 
 const router = Router();
@@ -19,7 +20,8 @@ router.get('/:id/ring', rateLimitMiddleware, async (req, res) => {
   if (!call) return res.status(404).json({ error: 'Not found' });
   const occupants = [call.callerId, call.calleeId, ...(call.participantIds || [])].map(String);
   if (!occupants.includes(me)) return res.status(403).json({ error: 'Forbidden' });
-  const caller = await User.findById(call.callerId).select(PUBLIC_USER_FIELDS).lean();
+  const secret = call.scope !== 'group' && hidesPeer(me, call.callerId);
+  const caller = secret ? null : await User.findById(call.callerId).select(PUBLIC_USER_FIELDS).lean();
   return res.json({
     callId: call._id,
     media: call.media,
@@ -28,7 +30,7 @@ router.get('/:id/ring', rateLimitMiddleware, async (req, res) => {
     chatId: call.chatId || null,
     groupTitle: call.groupTitle || '',
     from: call.callerId,
-    offer: call.offer || null,
+    offer: secret ? privateOffer(call.callerId, call.offer) : call.offer || null,
     invite: call.invitePayload || null,
     ice: call.iceCandidates || [],
     caller: publicUser(caller, req.user) || { id: call.callerId },
@@ -37,12 +39,13 @@ router.get('/:id/ring', rateLimitMiddleware, async (req, res) => {
 
 router.get('/', rateLimitMiddleware, async (req, res) => {
   const me = req.user._id;
-  const calls = await Call.find({
+  const all = await Call.find({
     $or: [{ callerId: me }, { calleeId: me }, { participantIds: me }],
   })
     .sort({ startedAt: -1 })
     .limit(150)
     .lean();
+  const calls = all.filter((c) => c.scope === 'group' || !hidesPeer(me, c.callerId === me ? c.calleeId : c.callerId));
   const peerIds = calls.flatMap((c) => {
     if (c.scope === 'group') return [];
     return [c.callerId === me ? c.calleeId : c.callerId];

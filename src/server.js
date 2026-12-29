@@ -14,6 +14,8 @@ import userRoutes from './routes/users.js';
 import callRoutes from './routes/calls.js';
 import maskRoutes from './routes/mask.js';
 import vaultRoutes, { isVaultReady } from './routes/vault.js';
+import hiddenRoutes from './routes/hidden.js';
+import { loadHidden, isHiddenReady } from './services/hidden.js';
 import { createWsGateway } from './websocket/gateway.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { initPush, isPushReady } from './services/push/fcm.js';
@@ -50,6 +52,7 @@ app.get('/health', (_req, res) => {
     fcm: isPushReady(),
     turn: hasCustomTurn(),
     vault: isVaultReady(),
+    hidden: isHiddenReady(),
   });
 });
 
@@ -62,6 +65,7 @@ app.use('/api/users', userRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api/mask', maskRoutes);
 app.use('/api/vault', vaultRoutes);
+app.use('/api/hidden', hiddenRoutes);
 
 app.use(rateLimitMiddleware);
 app.use((err, _req, res, _next) => {
@@ -94,6 +98,7 @@ async function connectMongo(retries = 5) {
 
 async function main() {
   await connectMongo();
+  await loadHidden();
 
   initPush();
   const { publish } = createWsGateway(server, {
