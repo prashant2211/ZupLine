@@ -552,6 +552,22 @@ export function createWsGateway(server, { onPublishReady } = {}) {
       ws._confirms = url.searchParams.get('confirm') === '1';
       ws._queue = [];
       ws._lastPacket = Date.now();
+
+      // A closed app reporting "ringing" or "declined": handle it without showing the person online.
+      if (url.searchParams.get('quiet') === '1') {
+        const limit = setTimeout(() => ws.terminate(), 30_000);
+        ws.on('close', () => clearTimeout(limit));
+        ws.on('message', (raw) => {
+          try {
+            const msg = JSON.parse(String(raw));
+            if (msg.t === 'call.signal') queueCallSignal(ws, msg);
+          } catch {
+            /* ignore */
+          }
+        });
+        sendRawUrgent(ws, { t: 'hello', callAck: true, userId: uid });
+        return;
+      }
       backpressure.track(ws);
 
       const firstSocket = !socketsByUser.has(uid);
