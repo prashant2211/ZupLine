@@ -17,3 +17,8 @@ export function emitToUsers(userIds, event) {
   const ids = [...new Set((userIds || []).map(String))];
   if (ids.length) sink.send(ids, event);
 }
+
+/** Whether someone has Work open right now, on any phone. */
+export function isAtWork(userId) {
+  return sink?.isAtWork?.(userId) || false;
+}

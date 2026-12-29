@@ -287,6 +287,15 @@ export async function notifySocialPush(userId, { title, body }) {
   await sendData(await tokensForUsers([String(userId)]), { type: 'social', title, body }, { channelId: 'zupline_social' });
 }
 
+/**
+ * Work is behind its own PIN, so these never carry what was written, only who and where.
+ * `ring` is a call in Work: it is shown at once and is useless a minute later.
+ */
+export async function notifyWorkPush(userIds, { title, body, companyId, roomId, meetingId, ring }) {
+  const tokens = await tokensForUsers([...new Set(userIds.map(String))]);
+  await sendData(tokens, { type: ring ? 'work_ring' : 'work', title, body, companyId, roomId, meetingId }, ring ? { ttlMs: 45_000 } : {});
+}
+
 /** Stops a closed phone ringing once the call is over or was answered on another device. */
 export async function notifyCallEndPush({ userIds, callId }) {
   const targets = [...new Set((userIds || []).map(String).filter(Boolean))];

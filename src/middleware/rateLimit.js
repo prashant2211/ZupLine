@@ -26,3 +26,5 @@ export const rateLimitMiddleware = limitWith(limiterFor(180));
 
 /** Counted apart, so scrolling a feed can never hold up someone's messages. */
 export const socialRateLimit = limitWith(limiterFor(300));
+
+export const workRateLimit = limitWith(limiterFor(600));

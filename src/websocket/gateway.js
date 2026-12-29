@@ -8,6 +8,7 @@ import { recordCallInChat } from '../services/callChatLog.js';
 import { notifyCallPush, notifyCallEndPush } from '../services/push/fcm.js';
 import { hidesPeer, mayReceive, privateOffer } from '../services/hidden.js';
 import { setRealtimeSink } from '../services/realtime.js';
+import { onWorkSignal, workEventFor } from '../services/work/live.js';
 import { presenceEventForViewer } from '../services/presencePrivacy.js';
 import { WsBackpressure } from '../services/ws/backpressure.js';
 import { AimdController } from '../services/rateLimit/tokenBucket.js';
@@ -73,7 +74,9 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   }
 
   function broadcastToUsers(userIds, event) {
-    const logged = JSON.parse(JSON.stringify(event || {}));
+    const work = String(event?.t || '').startsWith('work.');
+    // Work messages are readable text, so what they say must not end up in this log.
+    const logged = work ? { t: event.t, roomId: event.roomId } : JSON.parse(JSON.stringify(event || {}));
     const payload = logged.payload;
     if (payload && typeof payload === 'object') {
       if (payload.ciphertext) payload.ciphertext = '';
@@ -90,7 +93,10 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         if (i++ % batch === 0) {
           setImmediate(() => {});
         }
-        if (mayReceive(uid, ws._hiddenToken, event)) sendRaw(ws, event);
+        if (work) {
+          const safe = workEventFor(ws, event);
+          if (safe) sendRaw(ws, safe);
+        } else if (mayReceive(uid, ws._hiddenToken, event)) sendRaw(ws, event);
       }
     }
   }
@@ -98,6 +104,7 @@ export function createWsGateway(server, { onPublishReady } = {}) {
   setRealtimeSink({
     send: (userIds, event) => broadcastToUsers(userIds, event),
     isOnline: (uid) => socketsByUser.has(String(uid)),
+    isAtWork: (uid) => [...(socketsByUser.get(String(uid)) || [])].some((s) => s._workUntil > Date.now()),
   });
 
   /** Users who share a 1:1 chat with `userId` see their presence. */
@@ -618,6 +625,10 @@ export function createWsGateway(server, { onPublishReady } = {}) {
         if (msg.t === 'hidden.open' || msg.t === 'hidden.close') {
           ws._hiddenToken = msg.t === 'hidden.open' ? String(msg.token || '') : null;
           if (ws._hiddenToken) sendPresenceSnapshot(ws).catch(() => {});
+          return;
+        }
+        if (String(msg.t).startsWith('work.')) {
+          onWorkSignal(ws, msg).catch((err) => console.error('[ws] work signal failed', err.message));
           return;
         }
         if (msg.t === 'typing') {

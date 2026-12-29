@@ -11,6 +11,7 @@ import { hiddenPeerIds } from '../services/hidden.js';
 import { Viewer } from '../services/social/access.js';
 import { cleanAvatar, dropMedia, MAX_BYTES, mediaLink, ownsUpload, uploadLink } from '../services/social/media.js';
 import { accept, isDuplicate, newId, prepare, removePost, shift, tellQuietly, unfollow } from '../services/social/posts.js';
+import { listReports, removeComment, settleReport } from '../services/social/reports.js';
 
 const PAGE = 20;
 const DAY = 86_400_000;
@@ -496,16 +497,6 @@ router.delete('/comments/:id', handle(async (req) => {
   await removeComment(c);
 }));
 
-async function removeComment(c) {
-  const gone = await Comment.find({ $or: [{ _id: c._id }, { postId: c.postId, parentId: c._id }] }).select('_id').lean();
-  const ids = gone.map((g) => g._id);
-  const { deletedCount } = await Comment.deleteMany({ _id: { $in: ids } });
-  if (!deletedCount) return;
-  await Post.updateOne({ _id: c.postId }, { $inc: { comments: -deletedCount } });
-  if (c.parentId) await Comment.updateOne({ _id: c.parentId }, { $inc: { replies: -1 } });
-  await Promise.all([CommentLike.deleteMany({ commentId: { $in: ids } }), Activity.deleteMany({ postId: c.postId, commentId: { $in: ids } })]);
-}
-
 router.post('/comments/:id/like', handle(async (req) => {
   const c = await Comment.findById(str(req.params.id)).lean();
   if (!c) throw missing();
@@ -553,38 +544,12 @@ router.post('/report', handle(async (req) => {
 
 router.get('/reports', handle(async (req) => {
   if (!isReviewer(req)) throw missing();
-  const rows = await Report.find({ state: 'open' }).sort({ createdAt: 1 }).limit(50).lean();
-  const items = await Promise.all(
-    rows.map(async (r) => {
-      const comment = r.kind === 'comment' ? await Comment.findById(r.targetId).lean() : null;
-      const post = r.kind === 'person' ? null : await Post.findById(comment ? comment.postId : r.targetId).lean();
-      const who = await SocialProfile.findById(r.kind === 'person' ? r.targetId : (comment || post)?.authorId).lean();
-      return {
-        id: r._id, kind: r.kind, reason: r.reason, createdAt: r.createdAt,
-        username: who?.username || '', text: comment?.text ?? post?.caption ?? who?.bio ?? '',
-        media: await Promise.all((r.kind === 'post' ? post?.media || [] : []).map(async (m) => ({ type: m.type, w: m.w, h: m.h, ms: m.ms, url: await mediaLink(m.key), thumb: await mediaLink(m.thumb) }))),
-      };
-    }),
-  );
-  return { items };
+  return { items: await listReports() };
 }));
 
 router.post('/reports/:id', handle(async (req) => {
   if (!isReviewer(req)) throw missing();
-  const r = await Report.findById(str(req.params.id, 120)).lean();
-  if (!r) throw missing();
-  if (req.body?.remove === true) {
-    if (r.kind === 'person') await SocialProfile.updateOne({ _id: r.targetId }, { $set: { suspended: true } });
-    if (r.kind === 'post') {
-      const post = await Post.findById(r.targetId).lean();
-      if (post) await removePost(post);
-    }
-    if (r.kind === 'comment') {
-      const c = await Comment.findById(r.targetId).lean();
-      if (c) await removeComment(c);
-    }
-  }
-  await Report.updateMany({ kind: r.kind, targetId: r.targetId }, { $set: { state: req.body?.remove === true ? 'removed' : 'kept' } });
+  if (!(await settleReport(str(req.params.id, 120), req.body?.remove === true))) throw missing();
 }));
 
 router.use((err, _req, res, next) => (err instanceof Bad ? res.status(err.status).json({ error: err.message }) : next(err)));

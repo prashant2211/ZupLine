@@ -1,4 +1,5 @@
 import http from 'http';
+import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -16,6 +17,12 @@ import maskRoutes from './routes/mask.js';
 import vaultRoutes, { isVaultReady } from './routes/vault.js';
 import hiddenRoutes from './routes/hidden.js';
 import socialRoutes from './routes/social.js';
+import workRoutes from './routes/work.js';
+import adminRoutes from './routes/admin.js';
+import { isWorkReady } from './services/work/lock.js';
+import { startWork } from './services/work/messages.js';
+import { meetReady, remindMeetings } from './services/work/meetings.js';
+import { attachMeetProxy, meetHttp } from './services/work/proxy.js';
 import { resumeWork } from './services/social/posts.js';
 import { loadHidden, isHiddenReady } from './services/hidden.js';
 import { createWsGateway } from './websocket/gateway.js';
@@ -31,6 +38,7 @@ process.on('unhandledRejection', (err) => {
 const app = express();
 app.set('trust proxy', 1);
 
+app.use(meetHttp);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: true, credentials: true }));
 app.use(compression());
@@ -56,6 +64,8 @@ app.get('/health', (_req, res) => {
     vault: isVaultReady(),
     hidden: isHiddenReady(),
     social: true,
+    work: isWorkReady(),
+    meetings: meetReady(),
   });
 });
 
@@ -70,6 +80,16 @@ app.use('/api/mask', maskRoutes);
 app.use('/api/vault', vaultRoutes);
 app.use('/api/hidden', hiddenRoutes);
 app.use('/api/social', socialRoutes);
+app.use('/api/work', workRoutes);
+app.use('/api/admin', adminRoutes);
+
+// The super admin site, built from /frontend into backend/superadmin.
+const adminSite = fileURLToPath(new URL('../superadmin/', import.meta.url));
+app.use('/superadmin', (_req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex');
+  res.setHeader('X-Frame-Options', 'DENY');
+  next();
+}, express.static(adminSite));
 
 app.use(rateLimitMiddleware);
 app.use((err, _req, res, _next) => {
@@ -114,6 +134,8 @@ async function main() {
   });
 
   void publish;
+  attachMeetProxy(server);
+  startWork(remindMeetings);
   resumeWork().catch((err) => console.error('[social] resume failed', err.message));
 
   server.listen(env.port, '0.0.0.0', () => {

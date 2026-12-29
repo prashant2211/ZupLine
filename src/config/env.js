@@ -41,6 +41,17 @@ export const env = {
   dedupWindowMs: Number(process.env.DEDUP_WINDOW_MS || 120_000),
   /** Phone numbers with country code, comma separated, that may review Social reports. */
   socialReviewers: (process.env.SOCIAL_REVIEWERS || '').split(',').map((n) => n.replace(/\D/g, '')).filter(Boolean),
+  /** Meetings run on LiveKit (deploy/setup-meetings.sh). Without the key and secret they are off. */
+  meet: {
+    key: (process.env.LIVEKIT_KEY || '').trim(),
+    secret: (process.env.LIVEKIT_SECRET || '').trim(),
+    host: (process.env.LIVEKIT_HOST || 'http://127.0.0.1:7880').trim(),
+    /** Set only when LiveKit moves to its own server, for example wss://meet.zupline.com */
+    publicUrl: (process.env.LIVEKIT_PUBLIC_URL || '').trim(),
+    maxPeople: Number(process.env.MEETING_MAX_PEOPLE || 30),
+    maxTotal: Number(process.env.MEETING_MAX_TOTAL || 80),
+    recording: process.env.MEETING_RECORDING === 'true',
+  },
   rateLimit: {
     capacity: Number(process.env.RATE_LIMIT_CAPACITY || 100),
     refillPerSec: Number(process.env.RATE_LIMIT_REFILL_PER_SEC || 20),
