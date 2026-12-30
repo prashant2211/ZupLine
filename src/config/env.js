@@ -17,7 +17,8 @@ for (const key of required) {
 export const env = {
   port: Number(process.env.PORT || 8080),
   nodeEnv: process.env.NODE_ENV || 'development',
-  mongoUri: process.env.MONGODB_URI,
+  /** LOCAL_DB is set only by `npm run local`, so that work on a laptop never touches the live database. */
+  mongoUri: process.env.LOCAL_DB || process.env.MONGODB_URI,
   jwtSecret: process.env.JWT_SECRET || 'dev-secret',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '30d',
   aws: {

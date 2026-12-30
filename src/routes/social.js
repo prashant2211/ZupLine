@@ -11,6 +11,7 @@ import { hiddenPeerIds } from '../services/hidden.js';
 import { Viewer } from '../services/social/access.js';
 import { cleanAvatar, dropMedia, MAX_BYTES, mediaLink, ownsUpload, uploadLink } from '../services/social/media.js';
 import { accept, isDuplicate, newId, prepare, removePost, shift, tellQuietly, unfollow } from '../services/social/posts.js';
+import { noteActivity, usesChanged } from '../services/admin/people.js';
 import { listReports, removeComment, settleReport } from '../services/social/reports.js';
 
 const PAGE = 20;
@@ -123,7 +124,11 @@ router.post('/profile', handle(async (req) => {
   }
   try {
     if (old) await SocialProfile.updateOne({ _id: sid }, { $set: set });
-    else await SocialProfile.create({ _id: sid, userId: String(req.user._id), ...set });
+    else {
+      await SocialProfile.create({ _id: sid, userId: String(req.user._id), ...set });
+      usesChanged([req.user._id]);
+      noteActivity('social', req.user._id, 'Created a Social profile');
+    }
   } catch (err) {
     if (isDuplicate(err)) throw new Bad(409, 'This username is taken');
     throw err;
@@ -344,6 +349,7 @@ router.post('/posts', handle(async (req) => {
   const _id = newId();
   await Post.create({ _id, authorId: req.me._id, kind, caption, tags: tagsOf(caption), ...(await audience(req, b)), raw, commentsOff: b.commentsOff === true });
   prepare(_id);
+  noteActivity('social', req.user._id, `Shared a ${kind}`);
   return { id: _id, state: 'processing' };
 }));
 

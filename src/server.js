@@ -5,6 +5,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import mongoose from 'mongoose';
+import { sortOldPeople } from './services/admin/people.js';
 import { env } from './config/env.js';
 import authRoutes from './routes/auth.js';
 import chatRoutes from './routes/chats.js';
@@ -136,6 +137,7 @@ async function main() {
   void publish;
   attachMeetProxy(server);
   startWork(remindMeetings);
+  sortOldPeople().catch((err) => console.error('[people] sorting stopped', err.message));
   resumeWork().catch((err) => console.error('[social] resume failed', err.message));
 
   server.listen(env.port, '0.0.0.0', () => {

@@ -39,11 +39,16 @@ const userSchema = new mongoose.Schema(
     contactIds: { type: [String], default: [] },
     lastSeenAt: Date,
     isOnline: { type: Boolean, default: false },
+    /** Chat 1, Social 2, Work 4, added up. No default: missing means not worked out yet (services/admin/people.js). */
+    uses: Number,
     tenantPartition: { type: Number, index: true }, // keyed partition for isolation
   },
   { timestamps: true, _id: false },
 );
 
 userSchema.index({ phone: 1, countryCode: 1 });
+
+userSchema.index({ uses: 1, createdAt: -1, _id: -1 });
+userSchema.index({ createdAt: -1, _id: -1 });
 
 export const User = mongoose.model('User', userSchema);

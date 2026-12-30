@@ -13,6 +13,7 @@ import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
 import { purgeOrphansInChat } from '../services/media/purge.js';
 import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { applyChatReceipts } from '../services/receipts.js';
+import { noteActivity, usesChanged } from '../services/admin/people.js';
 
 const router = Router();
 const ring = new ConsistentHashRing(['shard-a', 'shard-b', 'shard-c', 'shard-d']);
@@ -269,6 +270,8 @@ router.post('/direct', rateLimitMiddleware, async (req, res) => {
         lastMessageAt: new Date(),
         lamport: clock.tick().time,
       });
+      usesChanged([me, peer._id]);
+      noteActivity('chat', me, 'Started a chat');
     }
     await User.updateOne({ _id: me }, { $addToSet: { contactIds: peer._id } });
     await User.updateOne({ _id: peer._id }, { $addToSet: { contactIds: me } });
@@ -313,6 +316,8 @@ router.post('/group', rateLimitMiddleware, async (req, res) => {
       targets: uniqueMembers.filter((u) => u !== me),
     });
     await chat.save();
+    usesChanged(uniqueMembers);
+    noteActivity('chat', me, 'Created a group', `${uniqueMembers.length} people`);
     emitToUsers(uniqueMembers, { t: 'message.created', payload: sys });
     await announce(chat);
     const users = await loadUsers(uniqueMembers);
@@ -340,6 +345,7 @@ router.post('/broadcast', rateLimitMiddleware, async (req, res) => {
       lastMessageAt: new Date(),
       lamport: 1,
     });
+    usesChanged(participantIds(chat));
     return res.status(201).json({ chat });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -538,6 +544,7 @@ router.post('/:chatId/members', rateLimitMiddleware, async (req, res) => {
   if (!added.length) return res.json({ ok: true, added: [] });
   const sys = await systemMessage(chat, me, { event: 'added', targets: added });
   await chat.save();
+  usesChanged(added);
   emitToUsers(participantIds(chat), { t: 'message.created', payload: sys });
   await announce(chat);
   return res.json({ ok: true, added });
@@ -561,6 +568,7 @@ router.delete('/:chatId/members/:userId', rateLimitMiddleware, async (req, res) 
   }
   const sys = await systemMessage(chat, me, leaving ? { event: 'left' } : { event: 'removed', targets: [target] });
   await chat.save();
+  usesChanged([target]);
   emitToUsers([...participantIds(chat), target], { t: 'message.created', payload: sys });
   await announce(chat, [target]);
   return res.json({ ok: true });

@@ -9,6 +9,7 @@ import { signToken, requireAuth } from '../middleware/auth.js';
 import { rateLimitMiddleware } from '../middleware/rateLimit.js';
 import { deleteMedia, listKeys } from '../services/media/s3.js';
 import { rememberIdentityKey } from '../services/userView.js';
+import { noteActivity } from '../services/admin/people.js';
 
 const router = Router();
 const PARTITIONS = 64;
@@ -21,6 +22,7 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
   const normalized = String(phone).replace(/\D/g, '');
   // Unique index is on phone only — look up without country so re-login works.
   let user = await User.findOne({ phone: normalized });
+  let isNew = false;
   const snowflake = getSnowflake(env);
   if (!user) {
     const id = snowflake.nextId();
@@ -30,12 +32,14 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
         phone: normalized,
         countryCode: String(countryCode),
         displayName: '',
+        uses: 0,
         identityPublicKey: identityPublicKey || '',
         tenantPartition: keyedPartition(`${countryCode}:${normalized}`, PARTITIONS),
         devices: deviceId
           ? [{ deviceId, platform: platform || 'unknown', publicKey: identityPublicKey, lastSeenAt: new Date() }]
           : [],
       });
+      isNew = true;
     } catch (err) {
       if (err?.code === 11000) {
         user = await User.findOne({ phone: normalized });
@@ -66,6 +70,8 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
     user.lastSeenAt = new Date();
     await user.save();
   }
+
+  noteActivity('account', user._id, isNew ? 'Registered on ZupLine' : 'Signed in', platform);
 
   const token = signToken(user);
   return {

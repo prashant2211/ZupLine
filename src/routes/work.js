@@ -7,6 +7,7 @@ import { OtpError, requestOtp, verifyOtp } from '../services/otp/otp.js';
 import { notifyWorkPush } from '../services/push/fcm.js';
 import { emitToUsers } from '../services/realtime.js';
 import { newId } from '../services/social/posts.js';
+import { noteActivity, usesChanged } from '../services/admin/people.js';
 import { acceptInvite, digitsOf, keyOfName, person, removeMember, Seat } from '../services/work/access.js';
 import { answerErrors, bad, before, clean, denied, handle, likeSafe, missing, str, when } from '../services/work/errors.js';
 import { dropKeys, keyFor, pictureLink, putLink, sizeOf } from '../services/work/files.js';
@@ -146,12 +147,15 @@ router.post('/companies', handle(async (req) => {
   if (again) {
     await Company.updateOne({ _id: again._id }, { $set: { ...fields, state: 'pending', reviewNote: '', ...(papers.length ? { papers } : {}) } });
     if (papers.length) void dropKeys((again.papers || []).map((p) => p.key));
+    noteActivity('work', uid, 'Sent a company registration again', fields.name);
     return { id: again._id, state: 'pending' };
   }
   const _id = newId();
   const name = clean(b.yourName, 60) || req.user.displayName || 'Owner';
   await Company.create({ _id, ...fields, papers, ownerId: uid });
   await Member.create({ _id: `${_id}:${uid}`, companyId: _id, userId: uid, name, nameKey: keyOfName(name), phone: digitsOf(req.user), role: 'owner', title: clean(b.yourTitle, 60) });
+  usesChanged([uid]);
+  noteActivity('work', uid, 'Registered a company', fields.name);
   return { id: _id, state: 'pending' };
 }));
 
@@ -160,6 +164,8 @@ router.post('/invites/:company', handle(async (req) => {
   if (!invite) throw missing();
   if (req.body?.accept !== true) return void (await Invite.deleteOne({ _id: invite._id }));
   const company = await acceptInvite(invite, req.user);
+  usesChanged([uidOf(req)]);
+  noteActivity('work', uidOf(req), 'Joined a company', company.name);
   emitToUsers([invite.by], { t: 'work.people', companyId: company._id });
   return { id: company._id };
 }));
@@ -314,6 +320,8 @@ inside.delete('/people/:id', handle(async (req) => {
     if (m?.role === 'admin' && seat.member.role !== 'owner') throw denied('Only the owner can remove an admin');
   }
   const was = await removeMember(seat.cid, id);
+  usesChanged([id]);
+  noteActivity('work', id, id === seat.uid ? 'Left a company' : 'Was removed from a company', seat.company.name);
   await seat.log(id === seat.uid ? 'Left the company' : `Removed ${was.name}`);
 }));
 

@@ -27,3 +27,16 @@ export const AdminLog = mongoose.model(
   'SuperAdminLog',
   new Schema({ _id: String, by: String, what: String, target: String, detail: String, ip: String }, { timestamps: true }).index({ target: 1, _id: -1 }),
 );
+
+/** What users do, for the activity log: signing up, a new profile, joining a company. Never content. */
+export const LOG_DAYS = 180;
+export const ActivityLog = mongoose.model(
+  'ActivityLog',
+  new Schema(
+    { _id: String, area: { type: String, enum: ['account', 'chat', 'social', 'work'] }, by: String, what: String, detail: String },
+    { timestamps: { createdAt: true, updatedAt: false } },
+  )
+    .index({ area: 1, _id: -1 })
+    .index({ by: 1, _id: -1 })
+    .index({ createdAt: 1 }, { expireAfterSeconds: LOG_DAYS * 86_400 }),
+);

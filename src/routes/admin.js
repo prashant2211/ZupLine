@@ -3,7 +3,7 @@ import { Router } from 'express';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
-import { Admin, AdminLog } from '../models/Admin.js';
+import { ActivityLog, Admin, AdminLog } from '../models/Admin.js';
 import { Call } from '../models/Call.js';
 import { Message as ChatMessage } from '../models/Message.js';
 import { Post, Report, SocialProfile } from '../models/Social.js';
@@ -15,6 +15,7 @@ import { emitToUsers } from '../services/realtime.js';
 import { listReports, settleReport } from '../services/social/reports.js';
 import { newId } from '../services/social/posts.js';
 import { checkPassword, checkTotp, hashPassword, newTotpSecret, totpLink } from '../services/admin/login.js';
+import { CHAT, SOCIAL, usesChanged, WORK } from '../services/admin/people.js';
 import { openCompany } from '../services/work/access.js';
 import { answerErrors, bad, before, clean, handle, likeSafe, missing, str } from '../services/work/errors.js';
 import { openLink, pictureLink } from '../services/work/files.js';
@@ -22,8 +23,8 @@ import { canRecord, meetReady } from '../services/work/meetings.js';
 
 /**
  * The super admin site. Its logins are separate from the app: another collection, another
- * signing key, and a phone account can never become one. It shows companies and numbers,
- * never what people write.
+ * signing key, and a phone account can never become one. It shows companies, accounts,
+ * what was done and numbers, never what people write or who they talk to.
  */
 const router = Router();
 const signKey = crypto.createHmac('sha256', env.jwtSecret).update('zupline-super-admin-v1').digest('hex');
@@ -225,7 +226,10 @@ router.post('/companies/:id/decision', handle(async (req) => {
   if (!what || !what.from.includes(c.state)) throw bad(409, 'This company is not waiting for that. Load the page again');
   const note = clean(req.body?.note, 500);
   if (what.needNote && !note) throw bad(400, 'Write the reason. The company will see it');
-  if (what.state === 'approved') await openCompany(c, note);
+  if (what.state === 'approved') {
+    await openCompany(c, note);
+    usesChanged([c.ownerId]);
+  }
   else await Company.updateOne({ _id: c._id }, { $set: { state: what.state, reviewNote: note, reviewedAt: new Date() } });
   await log(req, `${req.body.action[0].toUpperCase()}${req.body.action.slice(1)}: ${c.name}`, c._id, note);
   const people = what.from.includes('pending') ? [c.ownerId] : (await Member.find({ companyId: c._id, active: true }).select('userId').lean()).map((m) => m.userId);
@@ -252,18 +256,54 @@ router.patch('/companies/:id', handle(async (req) => {
 
 // ---------------------------------------------------------------- users, reports, log
 
+const PAGE = 50;
+/** The groups on the Users page. Everyone is in exactly one, so the counts add up to all users. */
+const GROUPS = { chat: CHAT, social: SOCIAL, work: WORK, 'chat-social': CHAT + SOCIAL, 'chat-work': CHAT + WORK, 'social-work': SOCIAL + WORK, everything: CHAT + SOCIAL + WORK, none: 0 };
+const AREAS = ['account', 'chat', 'social', 'work'];
+
+/** 4 or more digits search the end of the number, anything else the start of the name. */
+const matching = (q) => {
+  const digits = q.replace(/\D/g, '');
+  return digits.length >= 4 ? { phone: { $regex: `${digits.slice(-10)}$` } } : { displayName: { $regex: `^${likeSafe(q)}`, $options: 'i' } };
+};
+
+let totals = null; // counting goes over everyone, so the answer is kept for a moment
+router.get('/users/totals', handle(async () => {
+  if (!totals || Date.now() - totals.at > 10_000) {
+    const rows = await User.aggregate([{ $sort: { uses: 1 } }, { $group: { _id: '$uses', n: { $sum: 1 } } }]);
+    const by = new Map(rows.map((r) => [r._id ?? null, r.n]));
+    totals = {
+      at: Date.now(),
+      all: rows.reduce((n, r) => n + r.n, 0), sorting: by.get(null) || 0,
+      groups: Object.fromEntries(Object.entries(GROUPS).map(([k, uses]) => [k, by.get(uses) || 0])),
+    };
+  }
+  return totals;
+}));
+
 router.get('/users', handle(async (req) => {
   const q = str(req.query.q, 40).trim();
-  const digits = q.replace(/\D/g, '');
-  const filter = !q ? {} : digits.length >= 4 ? { phone: { $regex: `${digits.slice(-10)}$` } } : { displayName: { $regex: `^${likeSafe(q)}`, $options: 'i' } };
-  const rows = await User.find(filter).sort({ createdAt: -1 }).limit(50).select('displayName phone countryCode createdAt lastSeenAt devices.platform').lean();
+  const filter = q ? matching(q) : {};
+  const group = str(req.query.group);
+  if (Object.hasOwn(GROUPS, group)) filter.uses = GROUPS[group];
+  const [, time, id] = /^(\d{1,15})_(\w{1,40})$/.exec(str(req.query.before)) || [];
+  if (id) {
+    const at = new Date(Number(time));
+    filter.createdAt = { $lte: at };
+    filter.$or = [{ createdAt: { $lt: at } }, { _id: { $lt: id } }];
+  }
+  const found = await User.find(filter).sort({ createdAt: -1, _id: -1 }).limit(PAGE + 1).select('displayName phone countryCode createdAt lastSeenAt uses devices.platform').lean();
+  const rows = found.slice(0, PAGE);
+  const last = rows.at(-1);
   const seats = await Member.find({ userId: { $in: rows.map((u) => String(u._id)) }, active: true }).select('userId companyId').lean();
   const names = new Map((await Company.find({ _id: { $in: seats.map((s) => s.companyId) } }).select('name').lean()).map((c) => [c._id, c.name]));
   return {
     users: rows.map((u) => ({
       id: String(u._id), name: u.displayName, phone: `${u.countryCode} ${u.phone}`, createdAt: u.createdAt, lastSeenAt: u.lastSeenAt,
+      uses: [u.uses & CHAT && 'Chat', u.uses & SOCIAL && 'Social', u.uses & WORK && 'Work'].filter(Boolean),
       phones: [...new Set((u.devices || []).map((d) => d.platform).filter(Boolean))], companies: seats.filter((s) => s.userId === String(u._id)).map((s) => names.get(s.companyId)).filter(Boolean),
     })),
+    next: found.length > PAGE ? `${+last.createdAt}_${last._id}` : null,
   };
 }));
 
@@ -274,9 +314,33 @@ router.post('/reports/:id', handle(async (req) => {
   await log(req, req.body?.remove === true ? 'Removed reported content' : 'Kept reported content', id);
 }));
 
+/** What super admins and users did, newest first. Both logs have ids that sort by time. */
 router.get('/log', handle(async (req) => {
-  const rows = await AdminLog.find(before(req)).sort({ _id: -1 }).limit(100).lean();
-  return { items: rows.map((l) => ({ id: l._id, at: l.createdAt, by: l.by, what: l.what, detail: l.detail, ip: l.ip })), next: rows.length === 100 ? rows.at(-1)._id : null };
+  const area = str(req.query.area);
+  const q = str(req.query.q, 40).trim();
+  const users = { ...before(req), ...(AREAS.includes(area) ? { area } : {}) };
+  const admins = { ...before(req) };
+  if (q) {
+    const has = { $regex: likeSafe(q), $options: 'i' };
+    admins.$or = [{ by: has }, { what: has }];
+    users.by = { $in: (await User.find(matching(q)).select('_id').limit(200).lean()).map((u) => String(u._id)) };
+  }
+  const newest = (model, filter) => model.find(filter).sort({ _id: -1 }).limit(PAGE + 1).lean();
+  const [a, b] = await Promise.all([
+    AREAS.includes(area) ? [] : newest(AdminLog, admins),
+    area === 'admin' ? [] : newest(ActivityLog, users),
+  ]);
+  const all = [...a.map((l) => ({ ...l, area: 'admin' })), ...b].sort((x, y) => (x._id < y._id ? 1 : -1));
+  const rows = all.slice(0, PAGE);
+  const people = new Map((await User.find({ _id: { $in: rows.filter((l) => l.area !== 'admin').map((l) => l.by) } }).select('displayName phone countryCode').lean()).map((u) => [String(u._id), u]));
+  return {
+    items: rows.map((l) => {
+      const u = people.get(l.by);
+      const who = l.area === 'admin' ? { name: l.by } : u ? { name: u.displayName || 'No name yet', phone: `${u.countryCode} ${u.phone}` } : { name: 'Deleted account' };
+      return { id: l._id, area: l.area, at: l.createdAt, who, what: l.what, detail: l.detail, ip: l.ip };
+    }),
+    next: all.length > PAGE ? rows.at(-1)._id : null,
+  };
 }));
 
 router.use(answerErrors);

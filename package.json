@@ -7,6 +7,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "local": "LOCAL_DB=mongodb://127.0.0.1:27017/zupline_local node --watch src/server.js",
+    "local-admin": "LOCAL_DB=mongodb://127.0.0.1:27017/zupline_local node src/scripts/create-admin.js",
     "seed": "node src/scripts/seed.js",
     "check-turn": "node src/scripts/check-turn.js",
     "create-admin": "node src/scripts/create-admin.js"
