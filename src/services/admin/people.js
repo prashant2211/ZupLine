@@ -10,6 +10,9 @@ export const CHAT = 1;
 export const SOCIAL = 2;
 export const WORK = 4;
 
+/** Numbers of businesses. They stay in their own group. */
+export const BUSINESS = 8;
+
 const BATCH = 200;
 
 /**
@@ -28,7 +31,7 @@ async function sortPeople(userIds) {
     const inSocial = new Set(social);
     const inWork = new Set(work);
     await User.bulkWrite(some.map((id, n) => ({
-      updateOne: { filter: { _id: id }, update: { $set: { uses: (chats[n] ? CHAT : 0) + (inSocial.has(id) ? SOCIAL : 0) + (inWork.has(id) ? WORK : 0) } }, timestamps: false },
+      updateOne: { filter: { _id: id, uses: { $ne: BUSINESS } }, update: { $set: { uses: (chats[n] ? CHAT : 0) + (inSocial.has(id) ? SOCIAL : 0) + (inWork.has(id) ? WORK : 0) } }, timestamps: false },
     })), { ordered: false });
   }
 }

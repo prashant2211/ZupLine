@@ -47,6 +47,8 @@ const messageSchema = new mongoose.Schema(
     forwarded: { type: Boolean, default: false },
     viewOnce: { type: Boolean, default: false },
     viewOnceOpenedAt: Date,
+    /** Buttons and parts of a business message, encrypted with the chat key like the text. */
+    extra: String,
     reactions: [{ _id: false, userId: String, emoji: String }],
     starredBy: [String],
     partition: Number,

@@ -41,6 +41,8 @@ const userSchema = new mongoose.Schema(
     isOnline: { type: Boolean, default: false },
     /** Chat 1, Social 2, Work 4, added up. No default: missing means not worked out yet (services/admin/people.js). */
     uses: Number,
+    /** Set for the numbers of businesses (services/platform/business.js). Nobody signs in as one. */
+    business: { type: new mongoose.Schema({ verified: Boolean }, { _id: false }), default: undefined },
     tenantPartition: { type: Number, index: true }, // keyed partition for isolation
   },
   { timestamps: true, _id: false },

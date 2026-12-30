@@ -1,4 +1,5 @@
 import http from 'http';
+import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
@@ -26,6 +27,16 @@ import { meetReady, remindMeetings } from './services/work/meetings.js';
 import { attachMeetProxy, meetHttp } from './services/work/proxy.js';
 import { resumeWork } from './services/social/posts.js';
 import { loadHidden, isHiddenReady } from './services/hidden.js';
+import { startBusiness } from './services/platform/business.js';
+import { startHooks } from './services/platform/hooks.js';
+import graphRoutes from './routes/platform/graph.js';
+import socialApi from './routes/platform/social.js';
+import workApi from './routes/platform/workApi.js';
+import { developerSite, publicSite } from './routes/platform/sites.js';
+import contactRoutes from './routes/platform/contact.js';
+import consoleRoutes from './routes/platform/console.js';
+import consentRoutes from './routes/platform/consent.js';
+import botRoutes from './routes/platform/bot.js';
 import { createWsGateway } from './websocket/gateway.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { initPush, isPushReady } from './services/push/fcm.js';
@@ -39,6 +50,14 @@ process.on('unhandledRejection', (err) => {
 const app = express();
 app.set('trust proxy', 1);
 
+/** Everything here also answers under /backend, so the web sites can have the plain addresses. */
+const withoutPrefix = (req) => {
+  if (/^\/backend(?=[/?]|$)/.test(req.url)) req.url = req.url.slice(8).replace(/^(?!\/)/, '/');
+};
+app.use((req, _res, next) => {
+  withoutPrefix(req);
+  next();
+});
 app.use(meetHttp);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: true, credentials: true }));
@@ -84,6 +103,18 @@ app.use('/api/social', socialRoutes);
 app.use('/api/work', workRoutes);
 app.use('/api/admin', adminRoutes);
 
+app.use(['/graph', /^\/bot(?=\d)/, '/file'], (_req, res, next) => {
+  res.setHeader('X-ZupLine-Request-Id', randomUUID());
+  next();
+});
+app.use(['/graph/v:version(\\d+\\.\\d+)', '/graph'], graphRoutes, socialApi);
+app.use(workApi);
+app.use('/api/dev/consent', consentRoutes);
+app.use('/api/dev', consoleRoutes);
+app.use('/api/site', contactRoutes);
+app.use(botRoutes);
+app.use('/graph', (_req, res) => res.status(404).json({ error: { message: '(#100) Unsupported request', type: 'ZupLineApiException', code: 100, fbtrace_id: res.getHeader('X-ZupLine-Request-Id') } }));
+
 // The super admin site, built from /frontend into backend/superadmin.
 const adminSite = fileURLToPath(new URL('../superadmin/', import.meta.url));
 app.use('/superadmin', (_req, res, next) => {
@@ -91,6 +122,9 @@ app.use('/superadmin', (_req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   next();
 }, express.static(adminSite));
+
+app.use('/developers', developerSite);
+app.use(publicSite);
 
 app.use(rateLimitMiddleware);
 app.use((err, _req, res, _next) => {
@@ -136,6 +170,9 @@ async function main() {
 
   void publish;
   attachMeetProxy(server);
+  server.prependListener('upgrade', withoutPrefix);
+  await startBusiness();
+  startHooks();
   startWork(remindMeetings);
   sortOldPeople().catch((err) => console.error('[people] sorting stopped', err.message));
   resumeWork().catch((err) => console.error('[social] resume failed', err.message));

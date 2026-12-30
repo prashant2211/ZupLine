@@ -13,6 +13,7 @@ import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
 import { purgeOrphansInChat } from '../services/media/purge.js';
 import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { applyChatReceipts } from '../services/receipts.js';
+import { isBusinessUser } from '../services/platform/business.js';
 import { noteActivity, usesChanged } from '../services/admin/people.js';
 
 const router = Router();
@@ -291,6 +292,7 @@ router.post('/group', rateLimitMiddleware, async (req, res) => {
     const { title, titleCipher, avatarKey, memberIds = [], encryptedSessionBlobs = {} } = req.body || {};
     if (!title && !titleCipher) return res.status(400).json({ error: 'title required' });
     const uniqueMembers = [...new Set([me, ...memberIds.map(String)])];
+    if (uniqueMembers.some(isBusinessUser)) return res.status(400).json({ error: 'A business cannot be in a group' });
     const id = getSnowflake(env).nextId();
     const chat = new Chat({
       _id: id,
@@ -532,7 +534,7 @@ router.post('/:chatId/members', rateLimitMiddleware, async (req, res) => {
   const added = [];
   for (const m of members) {
     const uid = String(m.userId || '');
-    if (!uid || myPart(chat, uid)) continue;
+    if (!uid || myPart(chat, uid) || isBusinessUser(uid)) continue;
     chat.participants.push({
       userId: uid,
       role: 'member',

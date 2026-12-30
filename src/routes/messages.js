@@ -57,7 +57,7 @@ async function assertChatMember(chatId, userId) {
   return chat;
 }
 
-function serializeMessage(m, me) {
+export function serializeMessage(m, me) {
   const deleted = Boolean(m.deletedForEveryone);
   const viewOnce = Boolean(m.viewOnce);
   const viewOnceOpened = Boolean(m.viewOnceOpenedAt);
@@ -88,6 +88,7 @@ function serializeMessage(m, me) {
     starred: (m.starredBy || []).includes(me),
     viewOnce,
     viewOnceOpened,
+    ...(m.extra && !deleted ? { extra: m.extra } : {}),
   };
 }
 

@@ -1,8 +1,9 @@
+import { commandsIn, onWorkReaction, pressButton, runCommand } from '../services/platform/workApps.js';
 import { Router } from 'express';
 import { Confirmed, Member, Message, Room, RoomMember, Saved, Scheduled, Task, Team, TeamMember, WorkFile } from '../models/Work.js';
 import { emitToUsers } from '../services/realtime.js';
 import { isDuplicate, newId } from '../services/social/posts.js';
-import { addToRoom, addToTeam, dropFromRoom, dropFromTeam, keyOfName, peopleMap, person } from '../services/work/access.js';
+import { addToRoom, addToTeam, directId, dropFromRoom, dropFromTeam, keyOfName, peopleMap, person } from '../services/work/access.js';
 import { bad, before, clean, denied, handle, ids, likeSafe, missing, str, when } from '../services/work/errors.js';
 import { fileView } from '../services/work/files.js';
 import { roomPeople, tellRoom } from '../services/work/live.js';
@@ -21,7 +22,7 @@ function roomView(r, me, uid) {
     ...(r.kind === 'direct' ? { with: otherIn(r._id, uid) } : {}),
   };
 }
-const directId = (cid, a, b) => `${cid}.d.${[a, b].sort().join('.')}`;
+
 const otherIn = (id, uid) => {
   const [a, b] = id.split('.').slice(2);
   return a === uid ? b : a;
@@ -274,7 +275,17 @@ router.get('/rooms/:id/messages', handle(async (req) => {
   return pack(rows.reverse(), seat, { more: rows.length === PAGE });
 }));
 
-router.post('/rooms/:id/messages', handle((req) => sendMessage(req.seat, str(req.params.id), req.body || {})));
+router.post('/rooms/:id/messages', handle(async (req) => {
+  const out = await sendMessage(req.seat, str(req.params.id), req.body || {});
+  // A line such as /ticket goes to the app that has this command.
+  if (str(req.body?.text).startsWith('/')) runCommand(req.seat, str(req.params.id), str(req.body.text, MAX_TEXT), `${req.protocol}://${req.get('host')}`).catch((err) => console.error('[work] command', err.message));
+  return out;
+}));
+router.get('/commands', handle(async (req) => ({ commands: (await commandsIn(req.seat.cid)).map((c) => ({ name: c.name, about: c.about, hint: c.hint, app: c.app.name })) })));
+router.post('/messages/:id/press', handle(async (req) => {
+  const { m } = await message(req);
+  await pressButton(req.seat, m, str(req.body?.button, 255), `${req.protocol}://${req.get('host')}`);
+}));
 
 router.post('/rooms/:id/read', handle(async (req) => {
   const { room, me } = await req.seat.room(str(req.params.id));
@@ -323,6 +334,7 @@ router.post('/messages/:id/react', handle(async (req) => {
     if (!hit.matchedCount) await Message.updateOne({ _id: m._id, 'reactions.e': { $ne: e }, 'reactions.29': { $exists: false } }, { $push: { reactions: { e, by: [uid] } } });
   }
   await announceChange(m._id);
+  onWorkReaction(m, uid, e, req.body?.on === true).catch((err) => console.error('[work] reaction event', err.message));
 }));
 
 router.post('/messages/:id/pin', handle(async (req) => {

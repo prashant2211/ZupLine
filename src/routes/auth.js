@@ -48,6 +48,7 @@ async function issueSession({ phone, countryCode, deviceId, platform, identityPu
       }
     }
   }
+  if (user?.business) throw Object.assign(new Error('This number belongs to a business'), { status: 403 });
   if (user) {
     if (countryCode) user.countryCode = String(countryCode);
     rememberIdentityKey(user, identityPublicKey);

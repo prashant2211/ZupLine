@@ -21,6 +21,7 @@ async function view(m, files, uid) {
     urgent: m.urgent, confirm: m.confirm, reactions: (m.reactions || []).filter((r) => r.by.length),
     meetingId: m.meetingId || null, pinned: Boolean(m.pinnedBy), edited: Boolean(m.editedAt), deleted: m.deleted,
     createdAt: m.createdAt, clientId: m.clientId || null,
+    ...(m.buttons?.length && !m.deleted ? { buttons: m.buttons.map((b) => ({ id: b.id, title: b.title, url: b.url || null, style: b.style || '' })) } : {}),
     files: (await Promise.all((m.files || []).map((id) => files.get(id)).filter(Boolean).map(fileView))),
   };
   if (m.poll?.question) {
@@ -159,6 +160,8 @@ export async function sendMessage(seat, roomId, body) {
       everyone: body.everyone === true && loud,
       urgent: body.urgent === true && loud,
       confirm: body.confirm === true && !parentId,
+      // Only the server makes a seat for an app, so a phone cannot send buttons.
+      buttons: seat.isApp && body.buttons?.length ? body.buttons : undefined,
     });
   } catch (err) {
     if (!isDuplicate(err)) throw err;
@@ -172,6 +175,7 @@ export async function sendMessage(seat, roomId, body) {
     await RoomMember.updateMany({ roomId, hidden: true }, { $set: { hidden: false } });
   }
   void quietly(deliver(seat, room, row));
+  void quietly(import('../platform/workApps.js').then((m) => m.onWorkMessage(seat.cid, room, row)));
   return pack([row], seat);
 }
 

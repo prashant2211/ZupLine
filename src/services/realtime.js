@@ -4,6 +4,11 @@
  */
 let sink = null;
 
+let watcher = null;
+/** Lets the platform see events for business numbers, which have no phone of their own. */
+export const watchPeople = (fn) => (watcher = fn);
+export const watched = (userIds, event) => watcher?.(userIds, event);
+
 export function setRealtimeSink(fn) {
   sink = fn;
 }

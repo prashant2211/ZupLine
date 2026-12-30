@@ -34,6 +34,7 @@ export async function tell({ to, from, type, postId, commentId, text }) {
   }
   await Activity.create({ _id: newId(), to, by: from._id, type, postId, commentId, text: text?.slice(0, 120) });
   emitToUsers([target.userId], { t: 'social.activity' });
+  void import('../platform/socialEvents.js').then((m) => m.socialEvent({ to, from, type, postId, commentId, text })).catch((err) => console.error('[platform] social event', err.message));
   await notifySocialPush(target.userId, { title: `@${from.username}`, body: LINES[type] });
 }
 

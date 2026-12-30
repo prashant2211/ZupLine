@@ -109,6 +109,7 @@ export async function addToRoom(room, userIds, { lead = false } = {}) {
   }
   await Room.updateOne({ _id: room._id }, { $inc: { members: added } });
   emitToUsers(fresh, { t: 'work.rooms', companyId: room.companyId });
+  void import('../platform/workApps.js').then((m) => m.onWorkJoin(room, fresh)).catch((err) => console.error('[platform] join event', err.message));
   return fresh;
 }
 
@@ -187,5 +188,8 @@ export async function removeMember(companyId, userId) {
   await Team.updateMany({ _id: { $in: teams.map((t) => t.teamId) } }, { $inc: { members: -1 } });
   await Task.updateMany({ companyId, assignee: userId, state: { $ne: 'done' } }, { $set: { assignee: (await Company.findById(companyId).select('ownerId').lean()).ownerId } });
   emitToUsers([userId], { t: 'work.company', companyId });
+  if (userId.startsWith('app_')) await (await import('../platform/workApps.js')).forgetApp(companyId, userId);
   return was;
 }
+
+export const directId = (cid, a, b) => `${cid}.d.${[a, b].sort().join('.')}`;

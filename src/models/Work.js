@@ -159,6 +159,8 @@ export const Message = model(
     reactions: [{ _id: false, e: String, by: [String] }],
     poll: { question: String, options: [{ _id: false, text: String, by: [String] }], multi: Boolean, secret: Boolean, closed: Boolean },
     meetingId: String,
+    /** Buttons under a message of an app. */
+    buttons: { type: [{ _id: false, id: String, block: String, title: String, url: String, value: String, style: String }], default: undefined },
     pinnedBy: { type: String, default: undefined },
     editedAt: Date,
     deleted: flag,

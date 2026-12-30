@@ -1,7 +1,7 @@
 import { presenceForViewer } from './presencePrivacy.js';
 
 export const PUBLIC_USER_FIELDS =
-  '_id phone countryCode displayName about avatarKey identityPublicKey identityPublicKeys devices.lastSeenAt devices.publicKey lastSeenAt lastSeenPrivacy onlinePrivacy contactIds';
+  '_id phone countryCode displayName about avatarKey identityPublicKey identityPublicKeys devices.lastSeenAt devices.publicKey lastSeenAt lastSeenPrivacy onlinePrivacy contactIds business';
 
 export function identityKeyList(u) {
   const out = [];
@@ -54,5 +54,6 @@ export function publicUser(u, viewer) {
     identityPublicKeys: keys,
     isOnline: presence.isOnline,
     lastSeenAt: presence.lastSeenAt,
+    ...(u.business ? { business: { verified: Boolean(u.business.verified) } } : {}),
   };
 }

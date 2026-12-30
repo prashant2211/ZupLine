@@ -15,7 +15,8 @@ import { emitToUsers } from '../services/realtime.js';
 import { listReports, settleReport } from '../services/social/reports.js';
 import { newId } from '../services/social/posts.js';
 import { checkPassword, checkTotp, hashPassword, newTotpSecret, totpLink } from '../services/admin/login.js';
-import { CHAT, SOCIAL, usesChanged, WORK } from '../services/admin/people.js';
+import { BUSINESS, CHAT, SOCIAL, usesChanged, WORK } from '../services/admin/people.js';
+import { adminReviews, waiting } from './platform/adminReviews.js';
 import { openCompany } from '../services/work/access.js';
 import { answerErrors, bad, before, clean, handle, likeSafe, missing, str } from '../services/work/errors.js';
 import { openLink, pictureLink } from '../services/work/files.js';
@@ -127,7 +128,7 @@ router.post('/totp', handle(async (req) => {
 router.get('/stats', handle(async () => {
   const day = new Date(Date.now() - 86_400_000);
   const week = new Date(Date.now() - 7 * 86_400_000);
-  const [users, newUsers, activeUsers, states, seats, storage, workMessages, live, chatMessages, calls, profiles, posts, reports] = await Promise.all([
+  const [users, newUsers, activeUsers, states, seats, storage, workMessages, live, chatMessages, calls, profiles, posts, reports, platform] = await Promise.all([
     User.estimatedDocumentCount(),
     User.countDocuments({ createdAt: { $gt: week } }),
     User.countDocuments({ lastSeenAt: { $gt: day } }),
@@ -141,6 +142,7 @@ router.get('/stats', handle(async () => {
     SocialProfile.estimatedDocumentCount(),
     Post.estimatedDocumentCount(),
     Report.countDocuments({ state: 'open' }),
+    waiting(),
   ]);
   const by = Object.fromEntries(states.map((s) => [s._id, s.n]));
   return {
@@ -149,6 +151,7 @@ router.get('/stats', handle(async () => {
     work: { people: seats, storage: storage[0]?.n || 0, messages: workMessages, liveMeetings: live },
     chats: { messages: chatMessages, calls },
     social: { profiles, posts, reports },
+    platform: { ...platform, all: Object.values(platform).reduce((a, b) => a + b, 0) },
     server: {
       database: mongoose.connection.readyState === 1, push: isPushReady(), callRelay: hasCustomTurn(), meetings: meetReady(), recording: canRecord(),
       upSince: new Date(Date.now() - process.uptime() * 1000), memoryMb: Math.round(process.memoryUsage().rss / 1048576), node: process.version,
@@ -258,7 +261,7 @@ router.patch('/companies/:id', handle(async (req) => {
 
 const PAGE = 50;
 /** The groups on the Users page. Everyone is in exactly one, so the counts add up to all users. */
-const GROUPS = { chat: CHAT, social: SOCIAL, work: WORK, 'chat-social': CHAT + SOCIAL, 'chat-work': CHAT + WORK, 'social-work': SOCIAL + WORK, everything: CHAT + SOCIAL + WORK, none: 0 };
+const GROUPS = { chat: CHAT, social: SOCIAL, work: WORK, 'chat-social': CHAT + SOCIAL, 'chat-work': CHAT + WORK, 'social-work': SOCIAL + WORK, everything: CHAT + SOCIAL + WORK, none: 0, business: BUSINESS };
 const AREAS = ['account', 'chat', 'social', 'work'];
 
 /** 4 or more digits search the end of the number, anything else the start of the name. */
@@ -300,7 +303,7 @@ router.get('/users', handle(async (req) => {
   return {
     users: rows.map((u) => ({
       id: String(u._id), name: u.displayName, phone: `${u.countryCode} ${u.phone}`, createdAt: u.createdAt, lastSeenAt: u.lastSeenAt,
-      uses: [u.uses & CHAT && 'Chat', u.uses & SOCIAL && 'Social', u.uses & WORK && 'Work'].filter(Boolean),
+      uses: [u.uses & CHAT && 'Chat', u.uses & SOCIAL && 'Social', u.uses & WORK && 'Work', u.uses & BUSINESS && 'Business'].filter(Boolean),
       phones: [...new Set((u.devices || []).map((d) => d.platform).filter(Boolean))], companies: seats.filter((s) => s.userId === String(u._id)).map((s) => names.get(s.companyId)).filter(Boolean),
     })),
     next: found.length > PAGE ? `${+last.createdAt}_${last._id}` : null,
@@ -313,6 +316,8 @@ router.post('/reports/:id', handle(async (req) => {
   if (!(await settleReport(id, req.body?.remove === true))) throw missing();
   await log(req, req.body?.remove === true ? 'Removed reported content' : 'Kept reported content', id);
 }));
+
+router.use('/platform', adminReviews(log));
 
 /** What super admins and users did, newest first. Both logs have ids that sort by time. */
 router.get('/log', handle(async (req) => {

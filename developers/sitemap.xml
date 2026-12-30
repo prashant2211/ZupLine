@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><loc>https://zupline.com/developers/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/get-started/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/authentication/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/webhooks/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/errors/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/limits/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/app-review/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/send-messages/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/templates/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/media/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/webhooks/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/numbers/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/chat/bot-api/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/social/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/social/login/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/social/publish/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/social/comments/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/social/insights/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/work/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/work/install/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/work/messages/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/work/incoming-webhooks/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/work/commands/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/work/events/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/move/whatsapp/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/move/telegram/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/move/instagram/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/move/slack/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/docs/move/teams/</loc><lastmod>2026-12-30</lastmod></url>
+<url><loc>https://zupline.com/developers/terms/</loc><lastmod>2026-12-30</lastmod></url>
+</urlset>

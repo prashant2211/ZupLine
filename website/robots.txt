@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /api/
+Disallow: /backend/
+Disallow: /developers/console/
+Disallow: /developers/authorize/
+
+Sitemap: https://zupline.com/sitemap.xml
+Sitemap: https://zupline.com/developers/sitemap.xml
