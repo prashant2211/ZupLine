@@ -10,6 +10,7 @@ import { rateLimitMiddleware } from '../middleware/rateLimit.js';
 import { deleteMedia, listKeys } from '../services/media/s3.js';
 import { rememberIdentityKey } from '../services/userView.js';
 import { noteActivity } from '../services/admin/people.js';
+import { fail } from '../services/errors.js';
 
 const router = Router();
 const PARTITIONS = 64;
@@ -124,7 +125,7 @@ router.post('/dev-login', rateLimitMiddleware, async (req, res) => {
     });
     return res.json(session);
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 
@@ -136,7 +137,7 @@ router.post('/otp/request', rateLimitMiddleware, async (req, res) => {
     }
     return res.json({ ok: true, ...(await requestOtp({ phone, countryCode })) });
   } catch (err) {
-    return res.status(err.status || 500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 
@@ -158,7 +159,7 @@ router.post('/otp/verify', rateLimitMiddleware, async (req, res) => {
     });
     return res.json(session);
   } catch (err) {
-    return res.status(err.status || 500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 
@@ -172,7 +173,7 @@ router.post('/pin/set', requireAuth, rateLimitMiddleware, async (req, res) => {
     await User.updateOne({ _id: req.user._id }, { $set: { pinSalt: salt, pinHash: hash } });
     return res.json({ ok: true });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 
@@ -187,7 +188,7 @@ router.post('/pin/verify', requireAuth, rateLimitMiddleware, async (req, res) =>
     if (!ok) return res.status(401).json({ error: 'Invalid PIN' });
     return res.json({ ok: true });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 

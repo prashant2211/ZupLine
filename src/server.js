@@ -41,6 +41,7 @@ import { createWsGateway } from './websocket/gateway.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 import { initPush, isPushReady } from './services/push/fcm.js';
 import { hasCustomTurn } from './services/calls/ice.js';
+import { lastResort, noOperators } from './services/errors.js';
 
 // A short database or network drop must not take the whole server, and every call, down.
 process.on('unhandledRejection', (err) => {
@@ -64,6 +65,7 @@ app.use(cors({ origin: true, credentials: true }));
 app.use(compression());
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use(noOperators);
 
 app.use((req, res, next) => {
   if (req.method !== 'GET' && req.path.startsWith('/api/')) {
@@ -127,10 +129,7 @@ app.use('/developers', developerSite);
 app.use(publicSite);
 
 app.use(rateLimitMiddleware);
-app.use((err, _req, res, _next) => {
-  console.error(err);
-  res.status(err.status || 500).json({ error: err.message || 'Server error' });
-});
+app.use(lastResort);
 
 const server = http.createServer(app);
 

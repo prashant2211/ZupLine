@@ -17,6 +17,7 @@ import { wipeMessageDoc, stripChatPreview, stillNeeded } from '../services/media
 import { applyChatReceipts, mergeReceipt, rollupReceipts } from '../services/receipts.js';
 import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { notifyMessagePush } from '../services/push/fcm.js';
+import { fail } from '../services/errors.js';
 
 const router = Router();
 const dedup = new DeduplicationWindow({ windowMs: env.dedupWindowMs });
@@ -192,15 +193,22 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
       status: 'sent',
     });
 
-    chat.lastMessageAt = doc.createdAt;
-    chat.lastMessagePreviewCipher = ciphertext.length <= MAX_PREVIEW_CIPHER ? ciphertext : '';
-    chat.lastMessageId = doc._id;
-    chat.lastMessageType = contentType;
-    chat.lastMessageSenderId = req.user._id;
-    chat.lamport = lamport.time;
-    chat.vectorClock = merged;
-    for (const p of chat.participants) p.hidden = false;
-    await chat.save();
+    // One direct update. Saving the whole chat fails when two messages arrive at the same time.
+    await Chat.updateOne(
+      { _id: chat._id },
+      {
+        $set: {
+          lastMessageAt: doc.createdAt,
+          lastMessagePreviewCipher: ciphertext.length <= MAX_PREVIEW_CIPHER ? ciphertext : '',
+          lastMessageId: doc._id,
+          lastMessageType: contentType,
+          lastMessageSenderId: req.user._id,
+          vectorClock: merged,
+          'participants.$[].hidden': false,
+        },
+        $max: { lamport: lamport.time },
+      },
+    );
 
     if (mediaKey) {
       await Media.findOneAndUpdate(
@@ -241,7 +249,7 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
         duplicate: true,
       });
     }
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 

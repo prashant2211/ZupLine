@@ -15,6 +15,7 @@ import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { applyChatReceipts } from '../services/receipts.js';
 import { isBusinessUser } from '../services/platform/business.js';
 import { noteActivity, usesChanged } from '../services/admin/people.js';
+import { fail } from '../services/errors.js';
 
 const router = Router();
 const ring = new ConsistentHashRing(['shard-a', 'shard-b', 'shard-c', 'shard-d']);
@@ -282,7 +283,7 @@ router.post('/direct', rateLimitMiddleware, async (req, res) => {
       existing,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 
@@ -325,7 +326,7 @@ router.post('/group', rateLimitMiddleware, async (req, res) => {
     const users = await loadUsers(uniqueMembers);
     return res.status(201).json({ chat: serializeChat(chat.toObject(), me, { users, viewer: req.user }) });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 
@@ -350,7 +351,7 @@ router.post('/broadcast', rateLimitMiddleware, async (req, res) => {
     usesChanged(participantIds(chat));
     return res.status(201).json({ chat });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 

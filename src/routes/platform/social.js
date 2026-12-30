@@ -171,7 +171,7 @@ async function bring(row, url, type) {
     await s3.send(new PutObjectCommand({ Bucket: env.aws.bucket, Key: key, Body: data, ContentType: 'application/octet-stream' }));
     await Container.updateOne({ _id: row._id }, { $set: { raw: { key, type }, state: 'FINISHED' } });
   } catch (err) {
-    await Container.updateOne({ _id: row._id }, { $set: { state: 'ERROR', error: err.message.slice(0, 200) } }).catch(() => {});
+    await Container.updateOne({ _id: row._id }, { $set: { state: 'ERROR', error: err.$metadata || err.name?.startsWith('Mongo') ? 'The file could not be saved. Try again' : err.message.slice(0, 200) } }).catch(() => {});
   }
 }
 

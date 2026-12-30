@@ -11,6 +11,7 @@ import {
   downloadPlan,
 } from '../services/media/s3.js';
 import { Media } from '../models/Media.js';
+import { fail } from '../services/errors.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -65,8 +66,7 @@ router.post('/uploads', rateLimitMiddleware, async (req, res) => {
     });
     return res.status(201).json(result);
   } catch (err) {
-    console.error('[media] start upload failed:', err.message);
-    return res.status(500).json({ error: err.message });
+    return fail(res, err, 502, 'The file could not be sent. Please try again');
   }
 });
 
@@ -92,8 +92,7 @@ router.post('/uploads/complete', rateLimitMiddleware, async (req, res) => {
     console.log('[media] direct s3', key, req.body?.size || 0);
     return res.json({ key, id, folder });
   } catch (err) {
-    console.error('[media] complete upload failed:', err.message);
-    return res.status(500).json({ error: err.message });
+    return fail(res, err, 502, 'The file could not be sent. Please try again');
   }
 });
 
@@ -105,7 +104,7 @@ router.post('/uploads/abort', rateLimitMiddleware, async (req, res) => {
     });
     return res.json({ ok: true });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err, 502, 'The file could not be sent. Please try again');
   }
 });
 
@@ -116,7 +115,7 @@ router.get('/download-url', rateLimitMiddleware, async (req, res) => {
     const plan = await downloadPlan(key);
     return res.json(plan);
   } catch (err) {
-    return res.status(404).json({ error: err.message });
+    return fail(res, err, 404, 'This file is no longer available');
   }
 });
 
@@ -159,8 +158,7 @@ router.post('/upload', rateLimitMiddleware, upload.single('file'), async (req, r
       folder: result.folder,
     });
   } catch (err) {
-    console.error('[media] upload failed:', err.message);
-    return res.status(500).json({ error: err.message });
+    return fail(res, err, 502, 'The file could not be sent. Please try again');
   }
 });
 
@@ -172,7 +170,7 @@ router.get('/object', rateLimitMiddleware, async (req, res) => {
     res.setHeader('Cache-Control', 'private, max-age=60');
     await streamMediaToResponse(key, res);
   } catch (err) {
-    if (!res.headersSent) return res.status(404).json({ error: err.message });
+    return fail(res, err, 404, 'This file is no longer available');
   }
 });
 

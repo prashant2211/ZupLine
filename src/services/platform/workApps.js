@@ -171,7 +171,7 @@ export async function runCommand(seat, roomId, text, base) {
     if (out.startsWith('{')) answerBody = JSON.parse(out);
     if (answerBody.text || answerBody.blocks || answerBody.attachments) await answer(app, seat.cid, roomId, seat.uid, answerBody);
   } catch (err) {
-    await answer(app, seat.cid, roomId, seat.uid, { text: `/${hit.name} did not work: ${err.message}` });
+    await answer(app, seat.cid, roomId, seat.uid, { text: `/${hit.name} did not work: ${/^it answered with/.test(err.message) ? err.message : 'the app did not give a correct answer in time'}` });
   }
 }
 

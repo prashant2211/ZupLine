@@ -9,6 +9,7 @@ import { keyedPartition } from '../services/hashing/consistentHash.js';
 import { emitToUsers } from '../services/realtime.js';
 import { hidesPeer } from '../services/hidden.js';
 import { PUBLIC_USER_FIELDS, publicUser } from '../services/userView.js';
+import { fail } from '../services/errors.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -86,7 +87,7 @@ router.post('/', rateLimitMiddleware, async (req, res) => {
     emitToUsers(Object.keys(clean), { t: 'status.updated', userId: req.user._id });
     return res.status(201).json({ status: itemFor(doc.toObject(), req.user._id) });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return fail(res, err);
   }
 });
 

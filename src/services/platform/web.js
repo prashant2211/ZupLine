@@ -1,3 +1,4 @@
+import { fail } from '../errors.js';
 import crypto from 'crypto';
 import { LoginCode, WebSession } from '../../models/Platform.js';
 import { User } from '../../models/User.js';
@@ -81,8 +82,8 @@ export async function needWeb(req, res, next) {
   }
 }
 export function webError(err, res) {
-  if (!err.status) console.error('[developers]', err.message);
-  res.status(err.status || 500).json({ error: err.status ? err.details || err.message : 'Something went wrong. Try again' });
+  if (err.details && err.status) return res.status(err.status).json({ error: err.details });
+  return fail(res, err);
 }
 export const web = (fn) => async (req, res) => {
   try {
