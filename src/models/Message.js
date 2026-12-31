@@ -9,7 +9,7 @@ const messageSchema = new mongoose.Schema(
     ciphertext: { type: String, required: true },
     contentType: {
       type: String,
-      enum: ['text', 'image', 'video', 'audio', 'voice', 'document', 'sticker', 'system', 'location', 'contact'],
+      enum: ['text', 'image', 'video', 'audio', 'voice', 'document', 'sticker', 'system', 'location', 'contact', 'poll'],
       default: 'text',
     },
     mediaKey: String, // S3 object key (encrypted blob)
@@ -50,6 +50,9 @@ const messageSchema = new mongoose.Schema(
     /** Buttons and parts of a business message, encrypted with the chat key like the text. */
     extra: String,
     reactions: [{ _id: false, userId: String, emoji: String }],
+    /** Votes of a poll. What someone chose is encrypted with the chat key. */
+    votes: { type: [{ _id: false, userId: String, data: String }], default: undefined },
+    pollClosed: Boolean,
     starredBy: [String],
     partition: Number,
   },

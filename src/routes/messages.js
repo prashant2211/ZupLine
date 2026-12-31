@@ -17,6 +17,7 @@ import { wipeMessageDoc, stripChatPreview, stillNeeded } from '../services/media
 import { applyChatReceipts, mergeReceipt, rollupReceipts } from '../services/receipts.js';
 import { hiddenChatIds, isHidden, isLocked } from '../services/hidden.js';
 import { notifyMessagePush } from '../services/push/fcm.js';
+import { isBusinessUser } from '../services/platform/business.js';
 import { fail } from '../services/errors.js';
 
 const router = Router();
@@ -58,6 +59,8 @@ async function assertChatMember(chatId, userId) {
   return chat;
 }
 
+const pollState = (m) => ({ votes: (m.votes || []).map((v) => ({ userId: v.userId, data: v.data })), pollClosed: Boolean(m.pollClosed) });
+
 export function serializeMessage(m, me) {
   const deleted = Boolean(m.deletedForEveryone);
   const viewOnce = Boolean(m.viewOnce);
@@ -90,6 +93,7 @@ export function serializeMessage(m, me) {
     viewOnce,
     viewOnceOpened,
     ...(m.extra && !deleted ? { extra: m.extra } : {}),
+    ...(m.contentType === 'poll' && !deleted ? pollState(m) : {}),
   };
 }
 
@@ -150,6 +154,7 @@ router.post('/:chatId', rateLimitMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'ciphertext and idempotencyKey required' });
     }
     if (contentType === 'system') return res.status(400).json({ error: 'Invalid content type' });
+    if (contentType === 'poll' && participantIds(chat).some(isBusinessUser)) return res.status(400).json({ error: 'A poll cannot be sent to a business' });
     const needsMedia = ['image', 'video', 'audio', 'voice', 'document'].includes(contentType);
     if (needsMedia && !mediaKey) {
       return res.status(400).json({ error: 'mediaKey required for this message type' });
@@ -267,7 +272,7 @@ async function loadMessage(req, res) {
   return { chat, msg };
 }
 
-function emitUpdated(chat, msg) {
+function emitUpdated(chat, msg, more = {}) {
   emitToUsers(participantIds(chat), {
     t: 'message.updated',
     payload: {
@@ -278,6 +283,7 @@ function emitUpdated(chat, msg) {
       viewOnce: Boolean(msg.viewOnce),
       viewOnceOpened: Boolean(msg.viewOnceOpenedAt),
       mediaKey: msg.viewOnceOpenedAt ? null : msg.mediaKey,
+      ...more,
     },
   });
 }
@@ -317,6 +323,33 @@ router.post('/:chatId/:messageId/react', rateLimitMiddleware, async (req, res) =
   await msg.save();
   emitUpdated(chat, msg);
   return res.json({ ok: true, reactions: msg.reactions });
+});
+
+/** `vote` is my encrypted choice, or empty to take it back. `close` ends the poll. */
+router.post('/:chatId/:messageId/vote', rateLimitMiddleware, async (req, res) => {
+  const { chat, msg } = await loadMessage(req, res);
+  if (!msg) return;
+  if (msg.contentType !== 'poll') return res.status(400).json({ error: 'This is not a poll' });
+  const me = req.user._id;
+  let change;
+  if (req.body?.close === true) {
+    if (msg.senderId !== me) return res.status(403).json({ error: 'Only the person who made the poll can end it' });
+    change = [{ $set: { pollClosed: true } }];
+  } else {
+    const data = req.body?.vote;
+    if (typeof data !== 'string' || (data && !/^[\w+/=-]{40,400}$/.test(data))) return res.status(400).json({ error: 'Choose an answer' });
+    // One step in the database, so that people who vote at the same moment never lose a vote.
+    const others = { $filter: { input: { $ifNull: ['$votes', []] }, cond: { $ne: ['$$this.userId', { $literal: me }] } } };
+    change = [{ $set: { votes: { $concatArrays: [others, data ? [{ userId: { $literal: me }, data: { $literal: data } }] : []] } } }];
+  }
+  const now = await Message.findOneAndUpdate(
+    { _id: msg._id, ...(req.body?.close === true ? {} : { pollClosed: { $ne: true } }) },
+    change,
+    { new: true },
+  );
+  if (!now) return res.status(409).json({ error: 'This poll has ended' });
+  emitUpdated(chat, now, pollState(now));
+  return res.json({ ok: true, ...pollState(now) });
 });
 
 router.post('/:chatId/:messageId/star', rateLimitMiddleware, async (req, res) => {

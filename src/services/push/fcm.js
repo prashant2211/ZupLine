@@ -113,6 +113,8 @@ function clipPreview(text, contentType) {
       return 'Location';
     case 'contact':
       return 'Contact';
+    case 'poll':
+      return 'Poll';
     default:
       return 'New message';
   }
